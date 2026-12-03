@@ -28,6 +28,8 @@ Windows 首次使用 Docker Desktop 时，启动它并确认 Linux 容器引擎�
 
 `.env` 和固件的 `local_settings.h` 都已加入 Git 忽略规则。鱼菜台架的控制通道使用 HTTP，请使用可信局域网。另有番茄硬件接入时，再按原 [MQTT 部署说明](../local-emqx.md) 配置 EMQX。识别和知识问答的可选依赖见 [原项目部署说明](../docker-deployment.md)。
 
+番茄识别需要随交付 ZIP 提供的 `tomatosmart/backend/models/tomato-v1.pt`。若在另一台电脑通过 Git 克隆，先将该文件复制到克隆目录下同一路径。原始文件 `best(3).pt` 也可复制后重命名为 `tomato-v1.pt`。用 `Get-FileHash backend/models/tomato-v1.pt -Algorithm SHA256` 核对 [模型清单](../../backend/models/tomato-v1.json)。Compose 已将该目录只读挂载，启动验证 `/api/health` 的 `model.ready` 为 true。
+
 ## 3. 启动和验收网页
 
 ```powershell
@@ -50,6 +52,13 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 3. 若已配置 Arduino CLI，可以运行 `arduino-cli compile --fqbn esp32:esp32:esp32p4:ChipVariant=prev3 firmware/AquaRack`。找到实际串口后运行 `arduino-cli upload -p COM实际号 --fqbn esp32:esp32:esp32p4:ChipVariant=prev3 firmware/AquaRack`，或从 Arduino IDE 上传。
 4. 保持三路泵负载断开，打开 115200 串口监视器。烧录后网页应在收到样本时显示在线。若一直离线，依次核对设备 URL、密钥、C6 的 ESP-Hosted 从机固件与 SDIO 配置。C6 引脚方案适用接线文档所列板卡。
 5. 完成液位校准、继电器空载试验和独立重力溢流后，再根据 [实体联调说明](wiring.md) 启用负载。网页的「请求已排队」只表明后端收到了点击，实际泵状态以新的主板上报与现场出水为准。
+
+## 5. 验收摄像头、识别和 pH
+
+1. USB UVC 摄像头插入 P4 的 USB OTG 口。烧录配置中的 `DEVICE_URL` 决定抓拍上传地址，照片经同一 Wi-Fi 发到 `/api/aquaponics/camera`，设备密钥与遥测共用。每约 10 秒取一张新图回传，串口应看到 `UVC snapshot: ... HTTP 200`。摄像头访问与水泵控制在不同任务运行。
+2. 「鱼菜共养台架」自动更新最新抓拍。网页显示的是后端接收时间。拔掉摄像头后超过 30 秒，最新图退出实时预览；重新接入后检查新画面是否恢复。
+3. 「成熟度管理 → P4 摄像头 → 识别这张照片」沿用平台的识别、标注和档案。P4 照片归属 `AQUA-P4C6`，无需先登记 MQTT 设备。确认识别结果、原图、标注图均可打开。
+4. 当前 pH 固定为 6.80，网页标「模拟值」，串口屏标 `SIMULATED`。它只用于展示。赛后先把 `ENABLE_SIMULATED_PH` 设为 false，页面显示缺测；按新传感器的供电、输出和标定要求完成电路，再在 `aqua_ph.h` 的 `readPh()` 返回实测值及 `Measured` 来源。GPIO 与换算由新模块型号确定。
 
 ## 交接检查
 

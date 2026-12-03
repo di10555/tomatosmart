@@ -1,13 +1,17 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from './api';
+import { rackCamera } from './rack-camera';
 
 defineProps({ busy: Boolean });
-const emit = defineEmits(['command']);
+const emit = defineEmits(['command', 'recognize']);
 const status = ref(null);
 const error = ref('');
+const camera = ref(null);
+const cameraError = ref('');
+const previewFailed = ref(false);
 const lifetime = new AbortController();
-let poll;
+let poll, cameraPoll;
 let loading = false;
 
 const commands = [
@@ -49,15 +53,31 @@ function allow(action) {
 }
 
 function reading(value, unit, digits = 0) {
-  return typeof value === 'number' ? `${value.toFixed(digits)} ${unit}` : '—';
+  return typeof value === 'number' ? (value.toFixed(digits) + (unit ? ' ' + unit : '')) : '—';
+}
+
+async function refreshCamera() {
+  if (!status.value?.enabled || lifetime.signal.aborted) return;
+  try {
+    const next = await rackCamera(AbortSignal.any([lifetime.signal, AbortSignal.timeout(2200)]));
+    if (camera.value?.image !== next.image) previewFailed.value = false;
+    camera.value = next;
+    cameraError.value = '';
+  } catch (err) {
+    if (lifetime.signal.aborted) return;
+    camera.value = null;
+    cameraError.value = err.message;
+  }
 }
 
 onMounted(() => {
-  refresh();
+  refresh().then(refreshCamera);
   poll = setInterval(refresh, 1000);
+  cameraPoll = setInterval(refreshCamera, 2500);
 });
 onBeforeUnmount(() => {
   clearInterval(poll);
+  clearInterval(cameraPoll);
   lifetime.abort();
 });
 </script>
@@ -85,15 +105,19 @@ onBeforeUnmount(() => {
           <div><dt>上层液位</dt><dd>{{ reading(level?.upper, '%') }}</dd></div>
           <div><dt>下层液位</dt><dd>{{ reading(level?.lower, '%') }}</dd></div>
           <div><dt>下层 TDS 信号</dt><dd>{{ reading(sample?.tdsMv, 'mV') }}</dd></div>
+          <div>
+            <dt>pH <span v-if="sample?.phSource === 'simulated'" class="tag ph-demo">模拟值</span></dt>
+            <dd>{{ reading(sample?.ph, '', 2) }}</dd>
+          </div>
         </dl>
       </section>
       <section class="panel">
         <div class="panel-heading"><h2>水温</h2><small>DS18B20</small></div>
         <dl class="rack-values">
-          <div><dt>探头 0</dt><dd>{{ reading(sample?.temp0, '°C', 1) }}</dd></div>
-          <div><dt>探头 1</dt><dd>{{ reading(sample?.temp1, '°C', 1) }}</dd></div>
+          <div><dt>{{ sample?.tempMapped ? '上层水温' : '探头 0' }}</dt><dd>{{ reading(sample?.temp0, '°C', 1) }}</dd></div>
+          <div><dt>{{ sample?.tempMapped ? '下层水温' : '探头 1' }}</dt><dd>{{ reading(sample?.temp1, '°C', 1) }}</dd></div>
         </dl>
-        <p class="rack-note">首次安装时，单独温热一支探头，按读数变化标记所在层。</p>
+        <p v-if="sample && !sample.tempMapped" class="rack-note">烧录前绑定两个探头的 ROM 编号，即可显示上下层。</p>
       </section>
     </div>
 
@@ -120,6 +144,16 @@ onBeforeUnmount(() => {
         <span v-if="status?.received_at">最近接收 {{ new Date(status.received_at).toLocaleTimeString('zh-CN') }}</span>
       </div>
     </section>
+    <section v-if="status?.enabled" class="panel rack-camera">
+      <div class="panel-heading"><h2>P4 摄像头</h2><button type="button" @click="emit('recognize')">番茄识别</button></div>
+      <div class="rack-camera-view">
+        <img v-if="camera?.image && !previewFailed" :src="camera.image" alt="P4 USB 摄像头最新抓拍" @error="previewFailed = true" />
+        <p v-else>{{ cameraError || (camera?.stale ? '超过 30 秒未收到新照片' : previewFailed ? '正在等待下一张照片' : '等待 P4 上传照片') }}</p>
+      </div>
+      <div class="panel-bottom" v-if="camera?.received_at">
+        <span>后端最近接收 {{ new Date(camera.received_at).toLocaleTimeString('zh-CN') }}</span>
+      </div>
+    </section>
   </section>
 </template>
 
@@ -130,4 +164,8 @@ onBeforeUnmount(() => {
 .rack-values dd { margin: 5px 0 0; font-size: 22px; font-weight: 650; }
 .rack-note, .rack-actions { margin: 12px 18px; }
 .rack-actions { flex-wrap: wrap; }
+.ph-demo { color: #7d4f04; background: #fff1d8; }
+.rack-camera { margin-top: 12px; }
+.rack-camera-view { min-height: 112px; padding: 12px; display: grid; place-items: center; background: #f1f7f3; }
+.rack-camera-view img { display: block; width: 100%; max-height: 340px; object-fit: contain; }
 </style>

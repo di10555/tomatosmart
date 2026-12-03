@@ -77,7 +77,6 @@ def teacher(u=Depends(actor)):
 def admin(u=Depends(actor)):
  if u['role']!='admin':raise HTTPException(403,'连接配置需要管理员权限')
  return u
-app.include_router(aquaponics.router(actor, teacher, DEMO))
 def obj(kind,id):
  v=s.get(kind,id)
  if v is None:raise HTTPException(404,'记录不存在')
@@ -88,7 +87,7 @@ def scoped(kind,u):
   rows=[x for x in rows if x.get('owner')=='student' or x.get('owner')==u['role']]
  return rows
 @app.get('/api/health')
-def health():return {'ok':True,'demo':DEMO,'real_only':s.REAL_ONLY,'model_configured':vision.status()['configured'],'model':vision.status()}
+def health():return {'ok':True,'demo':DEMO,'real_only':s.REAL_ONLY,'model_configured':vision.status()['configured'],'model':vision.status(),'aquaponics_enabled':bool(aquaponics.device_key())}
 class Login(BaseModel):
  role:Literal['teacher','student','admin','parent']='teacher';password:str=''
 @app.post('/api/session')
@@ -393,13 +392,16 @@ def save_camera_address(v:CameraAddress,u=Depends(editor)):
 
 @app.post('/api/photos')
 async def photo(file:UploadFile=File(...),device:str=Form('HY-001'),batch:str=Form('2026-A'),capture_source:Literal['upload','local_camera','remote_camera']=Form('upload'),u=Depends(editor)):
- obj('devices',device);data=await file.read(12*1024*1024+1)
+ obj('devices',device)
+ return save_photo(await file.read(12*1024*1024+1),device,batch,u['role'],file.filename,capture_source)
+def save_photo(data,device,batch,owner,name,capture_source):
  if len(data)>12*1024*1024:raise HTTPException(413,'图片不能超过 12 MB')
  try:
   img=Image.open(io.BytesIO(data));img.verify();img=Image.open(io.BytesIO(data)).convert('RGB');img.thumbnail((2400,2400))
  except Exception:raise HTTPException(422,'请上传有效的图片')
  id=s.uid();path=s.ROOT/'photos'/f'{id}.jpg';img.save(path,quality=92)
- return s.put('photos',{'id':id,'device':device,'batch':batch,'owner':u['role'],'url':f'/api/photos/{id}','name':Path(file.filename or 'photo').name,'capture_source':capture_source})
+ return s.put('photos',{'id':id,'device':device,'batch':batch,'owner':owner,'url':f'/api/photos/{id}','name':Path(name or 'photo').name,'capture_source':capture_source})
+app.include_router(aquaponics.router(actor, teacher, editor, DEMO, save_photo))
 @app.get('/api/photos/{id}')
 def get_photo(id:str,u=Depends(actor)):
  p=obj('photos',id);return FileResponse(s.ROOT/'photos'/f'{id}.jpg',media_type='image/jpeg')

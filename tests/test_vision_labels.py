@@ -15,8 +15,10 @@ from backend.vision import ModelUnavailable, VisionService
 class VisionLabelTests(unittest.TestCase):
     def load_labels(self, digest, override=''):
         model = SimpleNamespace(task='detect', names={0: 'Unripe', 1: 'Half-ripe', 2: 'Ripe'})
-        with tempfile.NamedTemporaryFile(suffix='.pt') as weights:
-            with patch.dict(os.environ, {'YOLO_MODEL_PATH': weights.name, 'YOLO_CLASS_MAP': override}), \
+        with tempfile.TemporaryDirectory() as directory:
+            weights = Path(directory) / 'model.pt'
+            weights.touch()
+            with patch.dict(os.environ, {'YOLO_MODEL_PATH': str(weights), 'YOLO_CLASS_MAP': override}), \
                  patch.dict(sys.modules, {'ultralytics': SimpleNamespace(YOLO=lambda *a, **kw: model)}), \
                  patch.object(hashlib, 'file_digest', return_value=SimpleNamespace(hexdigest=lambda: digest)):
                 service = VisionService()

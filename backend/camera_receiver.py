@@ -23,6 +23,8 @@ MAX_BYTES = 8 * 1024 * 1024
 MAX_REQUEST_BYTES = MAX_BYTES + 64 * 1024  # multipart envelope, not extra image data
 MAX_PIXELS = 24_000_000
 STALE_SECONDS = 60
+CHANNELS = {'legacy': ('camera_snapshot', STALE_SECONDS),
+            'aquaponics': ('aquaponics_camera_snapshot', 30)}
 # PIL transpose operations keyed by the configured correction angle (clockwise intent).
 TRANSPOSE = {90: Image.Transpose.ROTATE_270, 180: Image.Transpose.ROTATE_180,
              270: Image.Transpose.ROTATE_90}
@@ -33,18 +35,21 @@ RECEIVER_HEADERS = {'Cache-Control': 'no-store, max-age=0',
 
 def initialize():
     with store.db() as db:
-        db.execute('''CREATE TABLE IF NOT EXISTS camera_snapshot (
-            id INTEGER PRIMARY KEY CHECK(id=1), image BLOB NOT NULL,
-            media_type TEXT NOT NULL, sha256 TEXT NOT NULL, received_at TEXT NOT NULL,
-            sender TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL)''')
+        for table, _ in CHANNELS.values():
+            db.execute(f'''CREATE TABLE IF NOT EXISTS {table} (
+                id INTEGER PRIMARY KEY CHECK(id=1), image BLOB NOT NULL,
+                media_type TEXT NOT NULL, sha256 TEXT NOT NULL, received_at TEXT NOT NULL,
+                sender TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL)''')
 
 
 initialize()
 
 
-def latest():
+def latest(channel='legacy', *, include_image=True):
+    table, _ = CHANNELS[channel]
+    columns = '*' if include_image else 'media_type, sha256, received_at, sender, width, height, length(image) AS bytes'
     with store.db() as db:
-        row = db.execute('SELECT * FROM camera_snapshot WHERE id=1').fetchone()
+        row = db.execute(f'SELECT {columns} FROM {table} WHERE id=1').fetchone()
     return dict(row) if row else None
 
 
@@ -72,21 +77,23 @@ def wait_for_upload(after, timeout):
         return _UPLOAD_STATE['version']
 
 
-def metadata(row):
+def metadata(row, channel='legacy'):
     if not row:
         return {'ready': True, 'has_photo': False, 'captured_at': None,
                 'received_at': None, 'message': '接收服务已就绪，等待 ESP32-P4 上传照片。'}
     age = max(0, (datetime.now(timezone.utc) - datetime.fromisoformat(row['received_at'])).total_seconds())
+    _, timeout = CHANNELS[channel]
+    stale = age > timeout
     return {'ready': True, 'has_photo': True, 'captured_at': None,
             'received_at': row['received_at'], 'age_seconds': round(age, 1),
-            'stale': age > STALE_SECONDS, 'stale_after_seconds': STALE_SECONDS,
-            'bytes': len(row['image']), 'sha256': row['sha256'],
+            'stale': stale, 'stale_after_seconds': timeout,
+            'bytes': row['bytes'] if 'bytes' in row else len(row['image']), 'sha256': row['sha256'],
             'content_type': row['media_type'], 'width': row['width'], 'height': row['height'],
             'sender': row['sender'], 'source': 'http_upload',
-            'message': '超过 60 秒未收到新推送，历史照片已保留但不会作为实时画面返回。' if age > STALE_SECONDS else '已收到设备上传的照片。'}
+            'message': f'超过 {timeout} 秒未收到新推送，历史照片已保留但不会作为实时画面返回。' if stale else '已收到设备上传的照片。'}
 
 
-def save_image(data, sender):
+def save_image(data, sender, channel='legacy'):
     if not data:
         raise HTTPException(422, '上传内容为空，请发送 JPEG/PNG 图片数据。')
     if len(data) > MAX_BYTES:
@@ -107,7 +114,7 @@ def save_image(data, sender):
         raise HTTPException(422, '上传内容不是完整、有效的 JPEG/PNG 图片，已保留上次照片。') from exc
     # camera.yaml 'rotate' corrects an upside-down mounted camera once at ingress, so the
     # page, recognition, and archives all work on the same upright frame.
-    rotate = camera_config.read()['rotate']
+    rotate = camera_config.read()['rotate'] if channel == 'legacy' else 0
     if rotate in TRANSPOSE:
         with Image.open(io.BytesIO(data)) as image:
             image.load()
@@ -122,12 +129,14 @@ def save_image(data, sender):
                received_at=store.now(), sender=sender[:100], width=width, height=height)
     # One transaction atomically replaces image and metadata. No accumulating photo files,
     # half-written previews, automatic recognitions, or overwrites of user album records.
+    table, _ = CHANNELS[channel]
     with store.db() as db:
-        db.execute('''INSERT OR REPLACE INTO camera_snapshot
+        db.execute(f'''INSERT OR REPLACE INTO {table}
             (id,image,media_type,sha256,received_at,sender,width,height)
             VALUES(1,:image,:media_type,:sha256,:received_at,:sender,:width,:height)''', row)
-    notify_upload()
-    return {'ok': True, 'status': 'ok', 'message': '照片已接收并保存', **metadata(row)}
+    if channel == 'legacy':
+        notify_upload()
+    return {'ok': True, 'status': 'ok', 'message': '照片已接收并保存', **metadata(row, channel)}
 
 
 async def read_upload(request):
@@ -180,24 +189,34 @@ async def read_upload(request):
 
 @router.post('/snapshot')
 async def receive_snapshot(request: Request):
+    return await receive(request)
+
+
+async def receive(request, channel='legacy'):
     data = await read_upload(request)
     sender = request.headers.get('x-real-ip') or (request.client.host if request.client else 'unknown')
-    result = await asyncio.to_thread(save_image, data, sender)
+    result = await asyncio.to_thread(save_image, data, sender, channel)
     return JSONResponse(result, headers=RECEIVER_HEADERS)
 
 
 @router.api_route('/snapshot', methods=['GET', 'HEAD'])
 def get_snapshot(request: Request):
-    row = latest()
+    return snapshot(request.method)
+
+
+def snapshot(method='GET', channel='legacy', expected_sha=None):
+    row = latest(channel)
     if not row:
         return JSONResponse({'detail': '接收服务已运行，但尚未收到 ESP32-P4 上传的照片。'},
                             status_code=404, headers=RECEIVER_HEADERS)
-    info = metadata(row)
+    info = metadata(row, channel)
     headers = {**RECEIVER_HEADERS, 'X-Camera-Received-At': row['received_at'],
                'X-Camera-Sha256': row['sha256'], 'X-Camera-Stale': str(info['stale']).lower()}
     if info['stale']:
-        return JSONResponse({'detail': '接收服务已连通，但超过 60 秒未收到 ESP32-P4 的新照片。'},
+        return JSONResponse({'detail': f'接收服务已连通，但超过 {info["stale_after_seconds"]} 秒未收到 ESP32-P4 的新照片。'},
                             status_code=404, headers=headers)
+    if expected_sha and expected_sha != row['sha256']:
+        return JSONResponse({'detail': '照片已更新，请查看最新画面后重试。'}, status_code=409, headers=headers)
     headers['Content-Length'] = str(len(row['image']))
-    return Response(content=b'' if request.method == 'HEAD' else row['image'],
+    return Response(content=b'' if method == 'HEAD' else row['image'],
                     media_type=row['media_type'], headers=headers)

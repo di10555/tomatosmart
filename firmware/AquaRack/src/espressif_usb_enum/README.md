@@ -1,0 +1,3 @@
+# USB enumeration for Arduino-ESP32 3.3.5
+
+`enum.c` and its private headers come from the [ESP-IDF commit bundled by the Arduino core](https://github.com/espressif/esp-idf/tree/9bb7aa84fed14877acca74fd99d3d8753f286335/components/usb) under Apache-2.0. Arduino-ESP32 3.3.5 builds the USB Host library with a 256-byte enumeration limit, which can reject normal webcam descriptors. This sketch links its own copy of the matching enumeration object with a 4096-byte limit. The rest of the host stack stays in the Arduino core. Recheck ABI compatibility and the compiled ELF before changing the Arduino core version.

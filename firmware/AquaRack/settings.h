@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 
 // Copy local_settings.sample.h to local_settings.h and fill it in before building.
 #if __has_include("local_settings.h")
@@ -15,6 +16,11 @@ constexpr bool ENABLE_LOADS = false;
 constexpr bool LEVELS_CALIBRATED = false;
 constexpr bool ENABLE_LED = false;  // 5 V WS2812-compatible individually-addressed GRB
 constexpr bool ENABLE_TDS_AO = false;
+constexpr bool ENABLE_USB_CAMERA = true;  // USB OTG Host + MJPEG UVC camera
+constexpr char UPPER_TEMP_ROM[] = "";     // 16 hex digits from the 115200 boot log
+constexpr char LOWER_TEMP_ROM[] = "";
+constexpr bool ENABLE_SIMULATED_PH = true;
+constexpr float SIMULATED_PH = 6.80f;
 constexpr bool RELAY_ACTIVE_LOW = true;
 constexpr bool UPPER_DO_ACTIVE_LOW = true;
 constexpr bool LOWER_DO_ACTIVE_LOW = true;

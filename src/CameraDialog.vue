@@ -1,7 +1,8 @@
 <script setup>
 import {ref,computed,watch,nextTick,onMounted,onBeforeUnmount} from 'vue';
 import {api} from './api';
-const props=defineProps({initialMode:{type:String,default:'local'},busy:Boolean,submitError:String,recognize:Boolean,savedUrl:{type:String,default:''}});
+import {rackCamera} from './rack-camera';
+const props=defineProps({initialMode:{type:String,default:'local'},busy:Boolean,submitError:String,recognize:Boolean,savedUrl:{type:String,default:''},rackEnabled:Boolean,allowLocal:{type:Boolean,default:true}});
 const emit=defineEmits(['capture','retry','discard','close','save-address']);
 const remoteUrl=defineModel('remoteUrl',{default:''});
 // The backend YAML is the only authority for the default address; nothing is hard-coded here.
@@ -24,7 +25,7 @@ function listenUploads(){
  }catch{events=null}
 }
 function stop(){generation++;clearTimeout(timer);request?.abort();closeEvents();stream?.getTracks().forEach(track=>track.stop());stream=null;ready.value=false;active.value=false;fetching.value=false;probing.value=false;waitingUpload.value=false}
-function schedule(turn,seconds){clearTimeout(timer);timer=setTimeout(()=>getFrame(turn),Math.max(5,Number(seconds)||20)*1000)}
+function schedule(turn,seconds){clearTimeout(timer);timer=setTimeout(()=>getFrame(turn),mode.value==='p4'?2500:Math.max(5,Number(seconds)||20)*1000)}
 function discard(){if(preview.value)URL.revokeObjectURL(preview.value);preview.value='';captured.value=null;emit('discard')}
 async function startLocal(){
  stop();cameraError.value='';const turn=generation;
@@ -39,13 +40,15 @@ async function getFrame(turn){
  if(!alive||turn!==generation||captured.value)return;
  fetching.value=true;request=new AbortController();
  try{
-  const result=await api('/camera/frame',{url:remoteUrl.value},'POST',{signal:request.signal});
+  const result=mode.value==='p4'?await rackCamera(request.signal):await api('/camera/frame',{url:remoteUrl.value},'POST',{signal:request.signal});
   if(!alive||turn!==generation)return;
-  waitingUpload.value=!!result.receiver_waiting;frame.value=result.image?result:null;active.value=true;cameraError.value='';report.value=null;
+  waitingUpload.value=mode.value==='p4'?!result.image:!!result.receiver_waiting;
+  frame.value=result.image?result:null;active.value=true;cameraError.value=result.stale&&mode.value==='p4'?'超过 30 秒未收到新的 P4 抓拍。':'';report.value=null;
   schedule(turn,result.refresh_seconds);
  }catch(error){
   if(!alive||turn!==generation||error.name==='AbortError')return;
   frame.value=null;active.value=false;waitingUpload.value=false;cameraError.value=error.message;
+  if(mode.value==='p4')schedule(turn);
  }finally{if(turn===generation)fetching.value=false}
 }
 function connect(){stop();frame.value=null;cameraError.value='';report.value=null;listenUploads();getFrame(generation)}
@@ -70,17 +73,21 @@ function useDetected(){if(report.value?.source_url)remoteUrl.value=report.value.
 // Editing an address invalidates the old preview and any in-flight response.
 // The next explicit connection always uses the latest input value.
 watch(remoteUrl,()=>{if(mode.value==='remote'&&!captured.value){stop();frame.value=null;report.value=null;cameraError.value=''}},{flush:'sync'});
-async function switchMode(next){if(props.busy)return;stop();discard();frame.value=null;cameraError.value='';report.value=null;mode.value=next;await nextTick();if(next==='local')await startLocal()}
+async function switchMode(next){if(props.busy)return;stop();discard();frame.value=null;cameraError.value='';report.value=null;mode.value=next;await nextTick();if(next==='local')await startLocal();if(next==='p4')connect()}
 async function capture(){
  if(props.busy||taking.value||captured.value)return;
  taking.value=true;
  const turn=generation;
  cameraError.value='';
  try{
-  let blob;
-  if(mode.value==='remote'){
+  let blob,cameraSha;
+  if(mode.value!=='local'){
    if(!active.value||!frame.value)return;
-   blob=await (await fetch(frame.value.image)).blob();
+   const selected=frame.value;
+   const response=await fetch(selected.image);
+   if(!response.ok)throw new Error('照片刚刚更新或暂不可用，请稍后重试。');
+   blob=await response.blob();
+   if(mode.value==='p4')cameraSha=selected.sha256;
   }else{
    if(!ready.value||!video.value?.videoWidth){cameraError.value='相机画面尚未就绪，请稍后拍照。';return}
    const canvas=document.createElement('canvas');canvas.width=video.value.videoWidth;canvas.height=video.value.videoHeight;
@@ -89,20 +96,21 @@ async function capture(){
   }
   if(!alive||turn!==generation)return;
   if(!blob)throw new Error('拍照失败，请重试。');
-  const file=new File([blob],mode.value==='remote'?'remote-camera.jpg':'camera.jpg',{type:'image/jpeg'});
+  const file=new File([blob],mode.value==='p4'?'p4-camera.jpg':mode.value==='remote'?'remote-camera.jpg':'camera.jpg',{type:blob.type||'image/jpeg'});
   captured.value=file;preview.value=URL.createObjectURL(blob);stop();
-  emit('capture',{file,captureSource:mode.value==='remote'?'remote_camera':'local_camera'});
+  emit('capture',{file,cameraSha,captureSource:mode.value==='p4'?'p4_camera':mode.value==='remote'?'remote_camera':'local_camera'});
  }catch(error){cameraError.value=error.message}finally{taking.value=false}
 }
 async function retake(){discard();if(mode.value==='local')await startLocal();else connect()}
-onMounted(()=>{if(mode.value==='local')startLocal()});
+onMounted(()=>{if(mode.value==='local')startLocal();if(mode.value==='p4')connect()});
 onBeforeUnmount(()=>{alive=false;stop();if(preview.value)URL.revokeObjectURL(preview.value)});
 </script>
 
 <template>
  <div class="overlay modal-overlay"><section class="modal camera-modal" role="dialog" aria-modal="true" aria-labelledby="camera-heading">
   <div class="drawer-heading"><h2 id="camera-heading">{{recognize?'采集番茄照片':'拍照留存'}}</h2><button aria-label="关闭相机" :disabled="busy" @click="emit('close')"><i class="ri-close-line"/></button></div>
-  <div class="camera-tabs"><button :class="{selected:mode==='local'}" :disabled="busy" @click="switchMode('local')">本机摄像头</button><button :class="{selected:mode==='remote'}" :disabled="busy" @click="switchMode('remote')">远程摄像头</button></div>
+  <div class="camera-tabs"><button v-if="rackEnabled" :class="{selected:mode==='p4'}" :disabled="busy" @click="switchMode('p4')">P4 摄像头</button><button v-if="allowLocal" :class="{selected:mode==='local'}" :disabled="busy" @click="switchMode('local')">本机摄像头</button><button v-if="!rackEnabled" :class="{selected:mode==='remote'}" :disabled="busy" @click="switchMode('remote')">远程摄像头</button></div>
+  <p v-if="mode==='p4'&&!captured" class="camera-help">主板约每 10 秒上传一张照片。{{frame?.received_at?'最近接收 '+new Date(frame.received_at).toLocaleTimeString('zh-CN'):''}}</p>
   <template v-if="mode==='remote'&&!captured">
    <p class="camera-help">默认地址：{{defaultAddress}}。支持修改 IP、端口及照片路径，点击连接后使用输入的新地址。</p>
    <label for="remote-camera-url">摄像头请求地址</label>
@@ -119,14 +127,14 @@ onBeforeUnmount(()=>{alive=false;stop();if(preview.value)URL.revokeObjectURL(pre
   <div class="camera-preview">
    <img v-if="captured" :src="preview" alt="已保留的待保存照片"/>
    <video v-else-if="mode==='local'" ref="video" autoplay muted playsinline @loadeddata="ready=true" @emptied="ready=false"/>
-   <img v-else-if="frame" :src="frame.image" alt="远程设备最新照片"/>
+   <img v-else-if="frame" :src="frame.image" :alt="mode==='p4'?'P4 USB 摄像头最新抓拍':'远程设备最新照片'"/>
    <p v-else>{{fetching?'正在获取设备照片…':probing?'正在检测摄像头地址…':waitingUpload?'接收服务已连通，等待 ESP32-P4 上传照片；收到后自动显示。':'连接后显示设备最新照片'}}</p>
   </div>
   <p v-if="mode==='remote'&&frame&&!captured" class="camera-help">实际照片地址：{{frame.source_url}}<br/>本次获取：{{new Date(frame.fetched_at).toLocaleTimeString('zh-CN')}} · 摄像头未提供实际采集时间，这里只记录获取时间。<button class="text-button" :disabled="fetching||busy" @click="connect">立即刷新</button></p>
   <p v-if="mode==='remote'&&frame?.received_at&&!captured" :class="frame.stale?'camera-warn':'camera-help'">服务接收于：{{new Date(frame.received_at).toLocaleString('zh-CN')}}{{frame.stale?' · 超过 60 秒未收到新推送，当前显示最后一张照片。':' · 这是服务器接收时间，实际采集时间未知。'}}</p>
   <p v-if="captured" class="camera-help">{{busy?'正在保存照片…':'照片已暂存，登录失效或上传失败时可继续重试。'}}</p>
   <div v-if="cameraError||submitError" class="error-inline" role="alert">{{cameraError||submitError}}</div>
-  <div class="actions camera-actions"><button :disabled="busy" @click="emit('close')">取消</button><template v-if="captured"><button :disabled="busy" @click="retake">重新拍摄</button><button class="primary" :disabled="busy" @click="emit('retry')">{{busy?'保存中…':'重试保存'}}</button></template><button v-else class="primary" :disabled="busy||(mode==='local'?!ready:!active||!frame)" @click="capture">{{mode==='remote'?(recognize?'识别这张照片':'保存这张照片'):(recognize?'拍照并识别':'拍照保存')}}</button></div>
+  <div class="actions camera-actions"><button :disabled="busy" @click="emit('close')">取消</button><template v-if="captured"><button :disabled="busy" @click="retake">重新拍摄</button><button class="primary" :disabled="busy" @click="emit('retry')">{{busy?'保存中…':'重试保存'}}</button></template><button v-else class="primary" :disabled="busy||(mode==='local'?!ready:!active||!frame)" @click="capture">{{mode!=='local'?(recognize?'识别这张照片':'保存这张照片'):(recognize?'拍照并识别':'拍照保存')}}</button></div>
  </section></div>
 </template>
 

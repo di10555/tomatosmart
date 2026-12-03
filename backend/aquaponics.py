@@ -6,16 +6,17 @@ import time
 from threading import Lock
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import store
+from . import camera_receiver, store
 
 Action = Literal["A", "S", "L", "R", "X"]
 ACTIONS = {"A": "自动循环", "S": "全部停止", "L": "提升一次", "R": "回流一次", "X": "复位故障"}
 ONLINE_SECONDS = 5
 COMMAND_SECONDS = 3
+DEVICE_ID = "AQUA-P4C6"
 
 
 class Sample(BaseModel):
@@ -33,11 +34,24 @@ class Sample(BaseModel):
     pump: int = Field(ge=0, le=2)
     air: bool
     fault: int = Field(ge=0, le=9)
+    tempMapped: bool = False
+    ph: float | None = Field(default=None, ge=0, le=14)
+    phSource: Literal["unavailable", "simulated", "measured"] = "unavailable"
+
+    @model_validator(mode="after")
+    def check_ph_source(self):
+        if (self.ph is None) != (self.phSource == "unavailable"):
+            raise ValueError("pH value and source must agree")
+        return self
 
 
 class Command(BaseModel):
     action: Action
     confirmed: Literal[True]
+
+
+class KeepPhoto(BaseModel):
+    sha: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def device_key():
@@ -51,13 +65,35 @@ def authenticate_device(x_device_key: Annotated[str, Header()] = ""):
         raise HTTPException(403, "主板密钥无效或尚未配置")
 
 
-def router(actor, teacher, demo):
+def router(actor, teacher, editor, demo, save_photo):
     routes = APIRouter(prefix="/api/aquaponics", tags=["aquaponics"])
     lock = Lock()
     latest: Sample | None = None
     seen = 0.0
     received_at = None
     pending: tuple[Action, float] | None = None
+
+    @routes.post("/camera", dependencies=[Depends(authenticate_device)])
+    async def upload_photo(request: Request):
+        return await camera_receiver.receive(request, "aquaponics")
+
+    @routes.get("/camera")
+    def camera_status(response: Response, user=Depends(actor)):
+        response.headers["Cache-Control"] = "no-store"
+        return camera_receiver.metadata(camera_receiver.latest("aquaponics", include_image=False), "aquaponics")
+
+    @routes.get("/camera/image")
+    def camera_image(sha: str | None = None, user=Depends(actor)):
+        return camera_receiver.snapshot(channel="aquaponics", expected_sha=sha)
+
+    @routes.post("/camera/retain")
+    def retain_photo(photo: KeepPhoto, user=Depends(editor)):
+        row = camera_receiver.latest("aquaponics")
+        if not row or camera_receiver.metadata(row, "aquaponics")["stale"]:
+            raise HTTPException(404, "尚无新的 P4 抓拍，请等待主板上传")
+        if row["sha256"] != photo.sha:
+            raise HTTPException(409, "照片已更新，请重新选取最新画面")
+        return save_photo(row["image"], DEVICE_ID, "", user["role"], "p4-camera.jpg", "p4_camera")
 
     @routes.post("/device", response_class=PlainTextResponse, dependencies=[Depends(authenticate_device)])
     def report(sample: Sample):

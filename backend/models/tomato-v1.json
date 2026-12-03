@@ -14,5 +14,10 @@
     "1": "Half-ripe",
     "2": "Ripe"
   },
+  "display_labels": {
+    "0": "成熟",
+    "1": "半成熟",
+    "2": "未成熟"
+  },
   "accuracy_validation": "pending_real_tomato_images"
 }

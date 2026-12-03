@@ -1,6 +1,8 @@
 #include "aqua_control.h"
 #include "aqua_levels.h"
 #include "aqua_ds.h"
+#include "aqua_camera.h"
+#include "aqua_ph.h"
 #include "settings.h"
 #include "lan.h"
 #include "hmi_display.h"
@@ -26,6 +28,9 @@ static AquaLevelState upState, dnState;
 static AquaLevelCfg upCfg, dnCfg;
 static uint8_t roms[2][8];
 static uint8_t romCount;
+static int upperIndex = -1, lowerIndex = -1;
+static bool mappedTemperature;
+static uint32_t scanAt;
 static uint32_t tempAt;
 static bool tempWaiting;
 static float tempC[2];
@@ -56,7 +61,7 @@ static void applyPumps(AquaPump p)
 
 /* ---------------- 1-Wire ---------------- */
 static inline void owLow()     { pinMode(PIN_ONEWIRE, OUTPUT); digitalWrite(PIN_ONEWIRE, LOW); }
-static inline void owRelease() { pinMode(PIN_ONEWIRE, INPUT_PULLUP); }
+static inline void owRelease() { pinMode(PIN_ONEWIRE, INPUT); }
 static inline int  owRead()    { return digitalRead(PIN_ONEWIRE); }
 
 static bool owReset()
@@ -132,17 +137,27 @@ static void scanRoms()
     int lastZero = 0;
     bool done = false;
     romCount = 0;
+    upperIndex = lowerIndex = -1;
+    mappedTemperature = strlen(UPPER_TEMP_ROM) == 16 && strlen(LOWER_TEMP_ROM) == 16 &&
+                        strcasecmp(UPPER_TEMP_ROM, LOWER_TEMP_ROM) != 0;
+    pinMode(PIN_ONEWIRE, INPUT);
     for (int i = 0; i < 8; ++i) rom[i] = 0;
 
     while (romCount < 2 && owSearch(rom, &lastZero, &done)) {
-        if (aqua_ds_crc8(rom, 7) == rom[7]) {
+        if (rom[0] == 0x28 && aqua_ds_crc8(rom, 7) == rom[7]) {
             for (int i = 0; i < 8; ++i) roms[romCount][i] = rom[i];
-            Serial.printf("ROM%d ", romCount);
-            for (int i = 0; i < 8; ++i) Serial.printf("%02X", rom[i]);
-            Serial.println();
+            char id[17];
+            for (int i = 0; i < 8; ++i) snprintf(id + 2 * i, 3, "%02X", rom[i]);
+            Serial.printf("ROM%d %s\n", romCount, id);
+            if (mappedTemperature && !strcasecmp(UPPER_TEMP_ROM, id)) upperIndex = romCount;
+            if (mappedTemperature && !strcasecmp(LOWER_TEMP_ROM, id)) lowerIndex = romCount;
             romCount++;
         }
         if (done) break;
+    }
+    if (!mappedTemperature) {
+        upperIndex = 0;
+        lowerIndex = 1;
     }
 }
 
@@ -250,6 +265,7 @@ void setup()
     bootId = esp_random();
     if (ENABLE_LED) { showLights(PIN_LED_A); showLights(PIN_LED_B); }
     lanBegin();
+    cameraBegin();
 }
 
 static bool flowStopped(AquaPump pump, float level, uint32_t now)
@@ -275,12 +291,17 @@ void loop()
 {
     const uint32_t now = millis();
     if (!tempWaiting && now - tempAt >= 2000) {
+        if (now - scanAt >= 5000 && (romCount < 2 || !tempOk[0] || !tempOk[1])) {
+            scanAt = now;
+            scanRoms();
+        }
         dsConvertAll();
         tempWaiting = true;
         tempAt = now;
     } else if (tempWaiting && now - tempAt >= 800) {
         tempWaiting = false;
-        for (int i = 0; i < 2; ++i) tempOk[i] = dsRead(i, &tempC[i]);
+        tempOk[0] = upperIndex >= 0 && dsRead(upperIndex, &tempC[0]);
+        tempOk[1] = lowerIndex >= 0 && dsRead(lowerIndex, &tempC[1]);
         tempAt = now;
     }
 
@@ -322,16 +343,24 @@ void loop()
                           control.fault == AQUA_LOWER_TANK_LOW ? 3 :
                           control.fault == AQUA_LEVEL_INVALID ? 4 :
                           control.fault == AQUA_BAD_CONFIG ? 9 : 0;
-        hmiDraw(levels.valid, upper, lower, output, fault, online);
-        char t0[20] = "null", t1[20] = "null", tds[20] = "null";
+        const PhReading ph = readPh();
+        const char *phSource = ph.source == PhSource::Simulated ? "simulated" :
+                               ph.source == PhSource::Measured ? "measured" : "unavailable";
+        hmiDraw(levels.valid, upper, lower, output, fault, online, ph.value,
+                ph.source == PhSource::Simulated, mappedTemperature,
+                tempOk[0] ? tempC[0] : NAN, tempOk[1] ? tempC[1] : NAN);
+        char t0[20] = "null", t1[20] = "null", tds[20] = "null", phText[20] = "null";
         if (tempOk[0]) snprintf(t0, sizeof t0, "%.2f", tempC[0]);
         if (tempOk[1]) snprintf(t1, sizeof t1, "%.2f", tempC[1]);
         if (ENABLE_TDS_AO) snprintf(tds, sizeof tds, "%lu", (unsigned long)analogReadMilliVolts(PIN_TDS));
+        if (isfinite(ph.value)) snprintf(phText, sizeof phText, "%.2f", ph.value);
         char json[490];
         snprintf(json, sizeof json,
                  "{\"boot\":%lu,\"upper\":%.1f,\"lower\":%.1f,\"temp0\":%s,\"temp1\":%s,"
+                 "\"tempMapped\":%s,\"ph\":%s,\"phSource\":\"%s\","
                  "\"tdsMv\":%s,\"valid\":%s,\"ready\":%s,\"mode\":%d,\"pump\":%d,\"air\":%s,\"fault\":%d}",
-                 (unsigned long)bootId, upper, lower, t0, t1, tds,
+                 (unsigned long)bootId, upper, lower, t0, t1,
+                 mappedTemperature ? "true" : "false", phText, phSource, tds,
                  levels.valid ? "true" : "false", permitted ? "true" : "false",
                  (int)control.mode, (int)output, air ? "true" : "false", fault);
         lanSubmit(json);

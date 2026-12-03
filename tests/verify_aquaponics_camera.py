@@ -1,0 +1,112 @@
+"""Run in a temporary database. Set YOLO_MODEL_PATH to also test real CPU inference."""
+
+import io
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+scratch = tempfile.TemporaryDirectory(prefix="aqua-camera-test-", ignore_cleanup_errors=True)
+os.environ.update(
+    HYDRO_DATA_DIR=scratch.name, HYDRO_REAL_ONLY="1", HYDRO_DEMO="0",
+    HYDRO_TEACHER_PASSWORD="local-test-teacher", HYDRO_PARENT_PASSWORD="local-test-parent",
+    HYDRO_AQUA_DEVICE_KEY="onlyforlocalcameraqa000000",
+)
+
+from backend import main, store
+
+
+CAMERA = "/api/aquaponics/camera"
+BOARD_HEADERS = {"X-Device-Key": os.environ["HYDRO_AQUA_DEVICE_KEY"], "Content-Type": "image/jpeg"}
+
+
+def jpeg(color):
+    data = io.BytesIO()
+    Image.new("RGB", (160, 120), color).save(data, format="JPEG")
+    return data.getvalue()
+
+
+class AquaponicsCameraTests(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(main.app)
+        self.addCleanup(self.client.close)
+        with store.db() as db:
+            db.execute("DELETE FROM aquaponics_camera_snapshot")
+            db.execute("DELETE FROM camera_snapshot")
+
+    def login(self, role="teacher"):
+        self.client.post("/api/session", json={"role": role, "password": f"local-test-{role}"}).raise_for_status()
+
+    def upload(self, image):
+        response = self.client.post(CAMERA, content=image, headers=BOARD_HEADERS)
+        response.raise_for_status()
+        return response.json()["sha256"]
+
+    def test_ingress_access_and_latest_image(self):
+        self.assertEqual(self.client.get(CAMERA).status_code, 401)
+        self.assertEqual(self.client.post(CAMERA, content=jpeg("black")).status_code, 403)
+        self.login()
+        self.assertFalse(self.client.get(CAMERA).json()["has_photo"])
+        old = self.upload(jpeg("black"))
+        new_image = jpeg("white")
+        new = self.upload(new_image)
+        self.assertEqual(self.client.get("/snapshot").status_code, 404)
+        self.assertEqual(self.client.get(CAMERA).json()["sha256"], new)
+        self.assertEqual(self.client.get(CAMERA + "/image", params={"sha": new}).content, new_image)
+        self.assertEqual(self.client.get(CAMERA + "/image", params={"sha": old}).status_code, 409)
+        self.assertEqual(self.client.post(CAMERA + "/retain", json={"sha": old}).status_code, 409)
+        with store.db() as db:
+            db.execute("UPDATE aquaponics_camera_snapshot SET received_at='2000-01-01T00:00:00+00:00'")
+        self.assertTrue(self.client.get(CAMERA).json()["stale"])
+        self.assertEqual(self.client.get(CAMERA + "/image").status_code, 404)
+
+    def test_retain_uses_original_photo_workflow_and_requires_editor(self):
+        sha = self.upload(jpeg("black"))
+        self.login("parent")
+        self.assertEqual(self.client.post(CAMERA + "/retain", json={"sha": sha}).status_code, 403)
+        self.login()
+        response = self.client.post(CAMERA + "/retain", json={"sha": sha})
+        response.raise_for_status()
+        photo = response.json()
+        self.assertEqual(photo["device"], "AQUA-P4C6")
+        self.assertEqual(photo["capture_source"], "p4_camera")
+        self.assertEqual(self.client.get(photo["url"]).headers["content-type"], "image/jpeg")
+        if os.getenv("YOLO_MODEL_PATH"):
+            result = self.client.post("/api/recognitions", json={"photo_id": photo["id"]})
+            result.raise_for_status()
+            record = result.json()
+            self.assertEqual(record["mode"], "yolo")
+            self.assertEqual(record["device"], "AQUA-P4C6")
+            self.assertEqual(record["detections"], [])
+            self.assertEqual(self.client.get(record["annotated"]).status_code, 200)
+
+    def test_simulated_and_measured_ph_require_an_explicit_source(self):
+        self.login()
+        sample = dict(
+            boot=1, upper=60, lower=70, temp0=23.2, temp1=24.1, tdsMv=None,
+            valid=True, ready=False, mode=1, pump=0, air=False, fault=0,
+        )
+
+        def send(**values):
+            return self.client.post(
+                "/api/aquaponics/device", json={**sample, **values},
+                headers={"X-Device-Key": BOARD_HEADERS["X-Device-Key"]},
+            )
+
+        self.assertEqual(send().text, ".")  # Firmware from before the pH update.
+        self.assertEqual(send(ph=6.8).status_code, 422)
+        self.assertEqual(send(phSource="measured").status_code, 422)
+        self.assertEqual(send(ph=6.8, phSource="simulated", tempMapped=True).text, ".")
+        state = self.client.get("/api/aquaponics/status").json()["sample"]
+        self.assertEqual((state["ph"], state["phSource"], state["tempMapped"]), (6.8, "simulated", True))
+        self.assertEqual(send(ph=7.1, phSource="measured").text, ".")
+        self.assertEqual(self.client.get("/api/aquaponics/status").json()["sample"]["phSource"], "measured")
+
+
+if __name__ == "__main__":
+    unittest.main()
