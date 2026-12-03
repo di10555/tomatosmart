@@ -1,0 +1,343 @@
+#include "aqua_control.h"
+#include "aqua_levels.h"
+#include "aqua_ds.h"
+#include "settings.h"
+#include "lan.h"
+#include "hmi_display.h"
+#include "esp_random.h"
+#include "driver/gpio.h"
+#include "esp32-hal-rmt.h"
+
+/* ---------------- 引脚 ---------------- */
+#define PIN_WL_UP_AO    20
+#define PIN_WL_UP_DO     8
+#define PIN_WL_DN_AO    17
+#define PIN_WL_DN_DO     7
+#define PIN_ONEWIRE      9
+#define PIN_RELAY_LIFT  27
+#define PIN_RELAY_RET   10
+#define PIN_RELAY_AIR   23
+#define PIN_TDS 18
+#define PIN_LED_A 13
+#define PIN_LED_B 15
+
+static AquaControl control;
+static AquaLevelState upState, dnState;
+static AquaLevelCfg upCfg, dnCfg;
+static uint8_t roms[2][8];
+static uint8_t romCount;
+static uint32_t tempAt;
+static bool tempWaiting;
+static float tempC[2];
+static bool tempOk[2];
+static uint32_t bootId;
+static bool flowFault;
+static bool invalidFault;
+
+/* ---------------- 继电器 ---------------- */
+static int relayLevel(bool on)
+{
+    if (RELAY_ACTIVE_LOW) return on ? LOW : HIGH;
+    return on ? HIGH : LOW;
+}
+
+static void relayWrite(int pin, bool on) { digitalWrite(pin, relayLevel(on)); }
+
+static AquaPump applied = AQUA_PUMPS_OFF;
+static void applyPumps(AquaPump p)
+{
+    if (p == applied) return;          /* 只在变化时动，避免继电器每 50 ms 抖一次 */
+    relayWrite(PIN_RELAY_LIFT, false);
+    relayWrite(PIN_RELAY_RET, false);
+    if (p == AQUA_LIFT_PUMP)   relayWrite(PIN_RELAY_LIFT, true);
+    if (p == AQUA_RETURN_PUMP) relayWrite(PIN_RELAY_RET, true);
+    applied = p;
+}
+
+/* ---------------- 1-Wire ---------------- */
+static inline void owLow()     { pinMode(PIN_ONEWIRE, OUTPUT); digitalWrite(PIN_ONEWIRE, LOW); }
+static inline void owRelease() { pinMode(PIN_ONEWIRE, INPUT_PULLUP); }
+static inline int  owRead()    { return digitalRead(PIN_ONEWIRE); }
+
+static bool owReset()
+{
+    owLow();
+    delayMicroseconds(480);
+    owRelease();
+    delayMicroseconds(70);
+    const bool presence = (owRead() == LOW);
+    delayMicroseconds(410);
+    return presence;
+}
+
+static void owWriteBit(int bit)
+{
+    owLow();
+    if (bit) { delayMicroseconds(6);  owRelease(); delayMicroseconds(64); }
+    else     { delayMicroseconds(60); owRelease(); delayMicroseconds(10); }
+}
+
+static int owReadBit()
+{
+    owLow();
+    delayMicroseconds(3);
+    owRelease();
+    delayMicroseconds(10);
+    const int bit = owRead();
+    delayMicroseconds(53);
+    return bit;
+}
+
+static void owWriteByte(uint8_t v)
+{
+    for (int i = 0; i < 8; ++i) { owWriteBit(v & 1); v >>= 1; }
+}
+
+static uint8_t owReadByte()
+{
+    uint8_t v = 0;
+    for (int i = 0; i < 8; ++i) v |= (uint8_t)(owReadBit() << i);
+    return v;
+}
+
+static bool owSearch(uint8_t *rom, int *lastZero, bool *done)
+{
+    if (!owReset()) return false;
+    owWriteByte(0xF0);
+    int lastNew = 0;
+    for (int bit = 0; bit < 64; ++bit) {
+        const int b = owReadBit();
+        const int nb = owReadBit();
+        if (b && nb) return false;
+        int dir;
+        if (!b && !nb) {
+            if (bit < *lastZero) dir = (rom[bit / 8] >> (bit % 8)) & 1;
+            else                 dir = (bit == *lastZero) ? 1 : 0;
+            if (dir == 0) lastNew = bit;
+        } else {
+            dir = b;
+        }
+        if (dir) rom[bit / 8] |= (uint8_t)(1u << (bit % 8));
+        else     rom[bit / 8] &= (uint8_t)~(1u << (bit % 8));
+        owWriteBit(dir);
+    }
+    *lastZero = lastNew;
+    *done = (lastNew == 0);
+    return true;
+}
+
+static void scanRoms()
+{
+    uint8_t rom[8];
+    int lastZero = 0;
+    bool done = false;
+    romCount = 0;
+    for (int i = 0; i < 8; ++i) rom[i] = 0;
+
+    while (romCount < 2 && owSearch(rom, &lastZero, &done)) {
+        if (aqua_ds_crc8(rom, 7) == rom[7]) {
+            for (int i = 0; i < 8; ++i) roms[romCount][i] = rom[i];
+            Serial.printf("ROM%d ", romCount);
+            for (int i = 0; i < 8; ++i) Serial.printf("%02X", rom[i]);
+            Serial.println();
+            romCount++;
+        }
+        if (done) break;
+    }
+}
+
+static void dsConvertAll()
+{
+    noInterrupts();
+    if (owReset()) {
+        owWriteByte(0xCC);
+        owWriteByte(0x44);
+    }
+    interrupts();
+}
+
+static bool dsRead(uint8_t idx, float *celsius)
+{
+    if (idx >= romCount) return false;
+    bool ok = false;
+    noInterrupts();
+    if (owReset()) {
+        owWriteByte(0x55);
+        for (int i = 0; i < 8; ++i) owWriteByte(roms[idx][i]);
+        owWriteByte(0xBE);
+        uint8_t sp[9];
+        for (int i = 0; i < 9; ++i) sp[i] = owReadByte();
+        ok = aqua_ds_decode(sp, celsius);
+    }
+    interrupts();
+    return ok;
+}
+
+/* ---------------- 水位 ---------------- */
+static void readLevels(AquaLevels *lv, float *upPct, float *loPct, uint32_t now)
+{
+    const uint16_t upAo = (uint16_t)analogRead(PIN_WL_UP_AO);
+    const uint16_t dnAo = (uint16_t)analogRead(PIN_WL_DN_AO);
+    const int upDo = digitalRead(PIN_WL_UP_DO);
+    const int dnDo = digitalRead(PIN_WL_DN_DO);
+
+    const AquaLevelOut u = aqua_level_step(&upState, &upCfg, upAo, upDo, now);
+    const AquaLevelOut d = aqua_level_step(&dnState, &dnCfg, dnAo, dnDo, now);
+
+    *upPct = (float)u.pct;
+    *loPct = (float)d.pct;
+    lv->lower_above_min = d.wet;
+    lv->upper_above_min = u.wet;
+    lv->upper_at_max    = u.at_max;
+    lv->valid           = u.valid && d.valid;
+}
+
+static void showLights(int pin)
+{
+    if (!rmtInit(pin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_2, 10000000)) return;
+    AquaRgb colors[AQUA_LED_COUNT];
+    aqua_demo_colors(colors, 24, false);
+    rmt_data_t symbols[AQUA_LED_COUNT * 24 + 1]{};
+    unsigned i = 0;
+    for (auto pixel : colors) {
+        uint8_t grb[] = {pixel.green, pixel.red, pixel.blue};
+        for (uint8_t component : grb) {
+            for (int bit = 7; bit >= 0; --bit) {
+                const bool high = component & (1U << bit);
+                symbols[i].level0 = 1;
+                symbols[i].duration0 = high ? 8 : 4;
+                symbols[i].duration1 = high ? 5 : 9;
+                ++i;
+            }
+        }
+    }
+    symbols[i].duration0 = 1600;
+    symbols[i].duration1 = 1600;
+    rmtWrite(pin, symbols, i + 1, 30);
+}
+
+static void initRelay(int pin)
+{
+    gpio_set_level((gpio_num_t)pin, relayLevel(false));
+    pinMode(pin, OUTPUT);
+    relayWrite(pin, false);
+}
+
+void setup()
+{
+    Serial.begin(115200);
+    initRelay(PIN_RELAY_LIFT);
+    initRelay(PIN_RELAY_RET);
+    initRelay(PIN_RELAY_AIR);
+    pinMode(PIN_WL_UP_DO, INPUT_PULLUP);
+    pinMode(PIN_WL_DN_DO, INPUT_PULLUP);
+    analogReadResolution(12);
+    analogSetAttenuation(ADC_11db);
+    hmiBegin();
+    const uint32_t now = millis();
+    upCfg.ao_dry = UP_DRY; upCfg.ao_wet = UP_WET;
+    upCfg.lo_pct = 30; upCfg.hi_pct = 80; upCfg.hyst_pct = 5;
+    upCfg.do_en = true; upCfg.do_active_low = UPPER_DO_ACTIVE_LOW;
+    upCfg.settle_ms = 1500; upCfg.debounce_ms = 300;
+    dnCfg = upCfg;
+    dnCfg.ao_dry = DN_DRY; dnCfg.ao_wet = DN_WET;
+    dnCfg.do_active_low = LOWER_DO_ACTIVE_LOW;
+    dnCfg.lo_pct = 25; dnCfg.hi_pct = 100;
+    aqua_level_init(&upState, now);
+    aqua_level_init(&dnState, now);
+    aqua_init(&control, AquaConfig{150, LIFT_LIMIT_MS, RETURN_LIMIT_MS}, now);
+    scanRoms();
+    bootId = esp_random();
+    if (ENABLE_LED) { showLights(PIN_LED_A); showLights(PIN_LED_B); }
+    lanBegin();
+}
+
+static bool flowStopped(AquaPump pump, float level, uint32_t now)
+{
+    static AquaPump last = AQUA_PUMPS_OFF;
+    static float reference;
+    static uint32_t since;
+    if (pump != last || pump == AQUA_PUMPS_OFF) {
+        last = pump;
+        since = now;
+        reference = level;
+        return false;
+    }
+    const float change = pump == AQUA_LIFT_PUMP ? level-reference : reference-level;
+    if (change >= 2.0f) {
+        since = now;
+        reference = level;
+    }
+    return now - since >= 12000;
+}
+
+void loop()
+{
+    const uint32_t now = millis();
+    if (!tempWaiting && now - tempAt >= 2000) {
+        dsConvertAll();
+        tempWaiting = true;
+        tempAt = now;
+    } else if (tempWaiting && now - tempAt >= 800) {
+        tempWaiting = false;
+        for (int i = 0; i < 2; ++i) tempOk[i] = dsRead(i, &tempC[i]);
+        tempAt = now;
+    }
+
+    AquaLevels levels{};
+    float upper, lower;
+    readLevels(&levels, &upper, &lower, now);
+    const bool permitted = ENABLE_LOADS && LEVELS_CALIBRATED;
+    const bool online = lanHealthy(now);
+    const char action = lanCommand();
+    AquaRequest request = AQUA_NONE;
+    if (!permitted || !online || action == 'S') request = AQUA_STOP;
+    else if (action == 'X' && levels.valid && levels.lower_above_min) {
+        invalidFault = false;
+        flowFault = false;
+        request = AQUA_RESET_FAULT;
+    } else if (!invalidFault && !flowFault && levels.valid) {
+        if (action == 'A') request = AQUA_AUTO;
+        if (action == 'L') request = AQUA_FILL_ONCE;
+        if (action == 'R') request = AQUA_RETURN_ONCE;
+    }
+    if (control.mode != AQUA_STOP && !levels.valid) invalidFault = true;
+    if (invalidFault || flowFault) request = AQUA_STOP;
+
+    AquaPump output = aqua_step(&control, levels, request, now);
+    if (flowStopped(output, upper, now)) {
+        flowFault = true;
+        output = aqua_step(&control, levels, AQUA_STOP, now);
+    }
+    applyPumps(output);
+    const bool air = permitted && online && levels.valid && !invalidFault && !flowFault &&
+                     control.fault == AQUA_NO_FAULT && control.mode != AQUA_STOP;
+    relayWrite(PIN_RELAY_AIR, air);
+
+    static uint32_t uiAt;
+    if (now - uiAt >= 1000) {
+        uiAt = now;
+        const int fault = invalidFault ? 4 : flowFault ? 6 :
+                          control.fault == AQUA_PUMP_TIMEOUT ? 5 :
+                          control.fault == AQUA_LOWER_TANK_LOW ? 3 :
+                          control.fault == AQUA_LEVEL_INVALID ? 4 :
+                          control.fault == AQUA_BAD_CONFIG ? 9 : 0;
+        hmiDraw(levels.valid, upper, lower, output, fault, online);
+        char t0[20] = "null", t1[20] = "null", tds[20] = "null";
+        if (tempOk[0]) snprintf(t0, sizeof t0, "%.2f", tempC[0]);
+        if (tempOk[1]) snprintf(t1, sizeof t1, "%.2f", tempC[1]);
+        if (ENABLE_TDS_AO) snprintf(tds, sizeof tds, "%lu", (unsigned long)analogReadMilliVolts(PIN_TDS));
+        char json[490];
+        snprintf(json, sizeof json,
+                 "{\"boot\":%lu,\"upper\":%.1f,\"lower\":%.1f,\"temp0\":%s,\"temp1\":%s,"
+                 "\"tdsMv\":%s,\"valid\":%s,\"ready\":%s,\"mode\":%d,\"pump\":%d,\"air\":%s,\"fault\":%d}",
+                 (unsigned long)bootId, upper, lower, t0, t1, tds,
+                 levels.valid ? "true" : "false", permitted ? "true" : "false",
+                 (int)control.mode, (int)output, air ? "true" : "false", fault);
+        lanSubmit(json);
+        Serial.println(json);
+        Serial.printf("AO_UP=%u AO_DOWN=%u DO_UP=%d DO_DOWN=%d\n",
+                      analogRead(PIN_WL_UP_AO), analogRead(PIN_WL_DN_AO), digitalRead(PIN_WL_UP_DO), digitalRead(PIN_WL_DN_DO));
+    }
+    delay(40);
+}

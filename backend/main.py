@@ -19,6 +19,7 @@ from .remote_camera import CameraFrameRequest, fetch_frame, probe
 from . import camera_config
 from .local_ai import local_ai, AIUnavailable
 from . import camera_receiver
+from . import aquaponics
 DEMO=os.getenv('HYDRO_DEMO','1')=='1'
 ROLES={'teacher':'教师','student':'学生','admin':'管理员','parent':'家长'}
 s.init();sessions.init();s.seed()
@@ -76,6 +77,7 @@ def teacher(u=Depends(actor)):
 def admin(u=Depends(actor)):
  if u['role']!='admin':raise HTTPException(403,'连接配置需要管理员权限')
  return u
+app.include_router(aquaponics.router(actor, teacher, DEMO))
 def obj(kind,id):
  v=s.get(kind,id)
  if v is None:raise HTTPException(404,'记录不存在')

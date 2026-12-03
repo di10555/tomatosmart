@@ -28,3 +28,4 @@ backend/models/*.engine
 
 # WorkBuddy session workspace data
 .workbuddy/
+firmware/AquaRack/local_settings.h

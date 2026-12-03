@@ -1,5 +1,7 @@
 # Prototype Instructions
 
+User requirement for `aquaponics-p4c6`: 另一台电脑上的 AI 应能克隆这个分支后，直接从 `docs/aquaponics/deploy.md` 开始部署。最大程度复用现有 Vue、FastAPI、SQLite、Neo4j、账号和 Docker Compose。鱼菜台架用 ESP32-P4/C6 在同一局域网连接和控制，保留原设备协议。仅用于桌面清水演示，三路泵在接线和实体保护确认前保持空载。320×240 串口屏主色调为绿色，先选界面稿，再做最终屏幕工程。部署密钥留在本机。
+
 Run the local server yourself and open the preview in the browser available to this environment. Do not give the user server-start instructions when you can run it.
 
 Before making substantial visual changes, use the Product Design plugin's `get-context` skill when the visual source is unclear or no longer matches the current goal. When the user gives durable prototype-specific design feedback, preferences, or decisions, record them in `AGENTS.md`.

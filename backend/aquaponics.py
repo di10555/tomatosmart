@@ -1,0 +1,110 @@
+"""Wi-Fi transport for the P4/C6 rack inside the existing FastAPI service."""
+
+import os
+import secrets
+import time
+from threading import Lock
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from . import store
+
+Action = Literal["A", "S", "L", "R", "X"]
+ACTIONS = {"A": "自动循环", "S": "全部停止", "L": "提升一次", "R": "回流一次", "X": "复位故障"}
+ONLINE_SECONDS = 5
+COMMAND_SECONDS = 3
+
+
+class Sample(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+
+    boot: int = Field(ge=0, le=0xFFFFFFFF)
+    upper: float = Field(ge=-50, le=150)
+    lower: float = Field(ge=-50, le=150)
+    temp0: float | None = Field(ge=-55, le=125)
+    temp1: float | None = Field(ge=-55, le=125)
+    tdsMv: float | None = Field(ge=0, le=5000)
+    valid: bool
+    ready: bool
+    mode: int = Field(ge=0, le=5)
+    pump: int = Field(ge=0, le=2)
+    air: bool
+    fault: int = Field(ge=0, le=9)
+
+
+class Command(BaseModel):
+    action: Action
+    confirmed: Literal[True]
+
+
+def device_key():
+    key = os.getenv("HYDRO_AQUA_DEVICE_KEY", "")
+    return key if 24 <= len(key) <= 128 and key.isascii() and key.isalnum() else ""
+
+
+def authenticate_device(x_device_key: Annotated[str, Header()] = ""):
+    key = device_key()
+    if not key or not secrets.compare_digest(x_device_key.encode(), key.encode()):
+        raise HTTPException(403, "主板密钥无效或尚未配置")
+
+
+def router(actor, teacher, demo):
+    routes = APIRouter(prefix="/api/aquaponics", tags=["aquaponics"])
+    lock = Lock()
+    latest: Sample | None = None
+    seen = 0.0
+    received_at = None
+    pending: tuple[Action, float] | None = None
+
+    @routes.post("/device", response_class=PlainTextResponse, dependencies=[Depends(authenticate_device)])
+    def report(sample: Sample):
+        nonlocal latest, seen, received_at, pending
+        with lock:
+            now = time.monotonic()
+            action = "."
+            if (
+                pending and pending[1] > now and latest and latest.boot == sample.boot
+                and (pending[0] not in ("A", "L", "R") or (sample.ready and sample.valid and not sample.fault))
+            ):
+                action = pending[0]
+            latest, seen, received_at, pending = sample, now, store.now(), None
+        return PlainTextResponse(action, headers={"Cache-Control": "no-store"})
+
+    @routes.get("/status")
+    def status(user=Depends(actor)):
+        with lock:
+            now = time.monotonic()
+            enabled = bool(device_key())
+            return {
+                "enabled": enabled,
+                "can_control": enabled and not demo and user["role"] in ("teacher", "admin"),
+                "online": enabled and latest is not None and now - seen < ONLINE_SECONDS,
+                "received_at": received_at,
+                "pending": pending[0] if pending and pending[1] > now else None,
+                "sample": latest,
+            }
+
+    @routes.post("/control", status_code=202)
+    def control(command: Command, background: BackgroundTasks, user=Depends(teacher)):
+        nonlocal pending
+        if demo or not device_key():
+            raise HTTPException(403, "请配置主板密钥和教师密码并启用密码登录")
+        action = command.action
+        with lock:
+            now = time.monotonic()
+            if latest is None or now - seen >= ONLINE_SECONDS:
+                raise HTTPException(409, "主板离线")
+            if action != "S" and pending and pending[1] > now:
+                raise HTTPException(409, "上一条命令仍在等待主板领取")
+            if action in ("A", "L", "R") and (not latest.ready or not latest.valid or latest.fault):
+                raise HTTPException(409, "负载未解锁、液位无效或主板有故障")
+            if action == "X" and (not latest.ready or not latest.valid):
+                raise HTTPException(409, "负载未解锁或液位无效")
+            pending = (action, now + COMMAND_SECONDS)
+        background.add_task(store.log, "鱼菜架请求", f'{user["name"]}请求{ACTIONS[action]}，已排队等待主板领取。')
+        return {"queued": True}
+
+    return routes

@@ -2,6 +2,10 @@
 
 基于用户选定的第 3 张 ImageGen 原型实现。前端 Vue 3，后端 Python FastAPI，业务数据使用 SQLite；知识与关系使用真实 Neo4j 持久化和 Cypher 查询，Paho MQTT 连接设备。默认打开知识图谱工作区。
 
+## 鱼菜共养 P4/C6 交接
+
+在另一台电脑让 AI 克隆 `aquaponics-p4c6` 分支后，按 [台架部署步骤](docs/aquaponics/deploy.md) 配置本机凭据、启动 Docker 与校验页面。台架入口为「设备物联 → 鱼菜共养台架」，也可直接打开 `/#aquaponics`。主板代码位于 [firmware/AquaRack](firmware/AquaRack)，配套有 [改线教程](docs/aquaponics/wiring.md)、[串口屏工程说明](docs/aquaponics/screen.md) 和 [项目说明](docs/aquaponics/project.md)。
+
 ## 版本管理
 
 Git 仓库保存前后端源码、依赖锁定文件、部署配置、测试和项目文档。`.env`、数据库、上传照片等运行数据、依赖目录、构建产物及模型权重不纳入版本管理；模型来源与校验值保留在 `backend/models/tomato-v1.json`。在另一台电脑部署时，从 `.env.example` 创建本机配置，单独放置授权的 `backend/models/tomato-v1.pt` 权重；已有运行数据需要另行备份和迁移。
