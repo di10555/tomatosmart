@@ -2,12 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { api } from './api';
 import { rackCamera } from './rack-camera';
+import RecognitionGallery from './RecognitionGallery.vue';
 
 defineProps({ busy: Boolean });
-const emit = defineEmits(['command', 'recognize']);
+const emit = defineEmits(['command', 'recognize', 'assistant']);
 const status = ref(null);
 const error = ref('');
 const camera = ref(null);
+const records = ref([]);
+const recordError = ref('');
 const cameraError = ref('');
 const previewFailed = ref(false);
 const lifetime = new AbortController();
@@ -72,6 +75,9 @@ async function refreshCamera() {
 
 onMounted(() => {
   refresh().then(refreshCamera);
+  api('/recognitions?device=AQUA-P4C6', undefined, 'GET', {signal:lifetime.signal})
+    .then(result => { records.value = result; })
+    .catch(err => { if (!lifetime.signal.aborted) recordError.value = err.message; });
   poll = setInterval(refresh, 1000);
   cameraPoll = setInterval(refreshCamera, 2500);
 });
@@ -89,9 +95,9 @@ onBeforeUnmount(() => {
         <h1>鱼菜共养台架</h1>
         <p>ESP32-P4/C6 · 桌面清水演示</p>
       </div>
-      <span class="lesson-state" :class="{ online: status?.online }">
+      <div class="actions"><span class="lesson-state" :class="{ online: status?.online }">
         <b />{{ error ? '服务连接失败' : !status ? '连接中' : !status.enabled ? '未配置主板' : status.online ? '主板在线' : '主板离线' }}
-      </span>
+      </span><button @click="emit('assistant')">AI 知识问答</button></div>
     </div>
 
     <p v-if="error" class="notice" role="alert">{{ error }}</p>
@@ -154,6 +160,8 @@ onBeforeUnmount(() => {
         <span>后端最近接收 {{ new Date(camera.received_at).toLocaleTimeString('zh-CN') }}</span>
       </div>
     </section>
+    <p v-if="recordError" class="notice">识别记录读取失败 · {{ recordError }}</p>
+    <RecognitionGallery v-else class="rack-camera" :rows="records" @open="emit('recognize')" />
   </section>
 </template>
 

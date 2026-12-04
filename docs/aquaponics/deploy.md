@@ -64,5 +64,22 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 
 - 容器使用仓库原有 Compose，网页由原有 Vue 应用提供，FastAPI 处理台架请求；端口 5176 同时服务网页和主板。
 - `data/app` 和 `data/neo4j` 保存本次环境的数据。迁移旧档案需另备份，重新克隆只获得源码和配置样例。
-- 串口屏底稿和串口绘制程序随仓库提供，见 [屏幕说明](screen.md)。最终绿色界面和烧录文件以选定预览为准。
+- 第 2 版「水路循环」已提供串口绘制代码与屏端烧录文件。用新版 P4 固件配合 `firmware/hmi/AquaRack.tft`，见 [屏幕说明](screen.md)。
 - [项目与验收范围](project.md) 记录实机待测项。
+
+## 6. 国赛版功能
+
+「设备物联 → 鱼菜共养台架」可查看最近三次 P4 番茄识别的标注图，从同一页可进入「AI 知识问答」。问答使用现有 Ollama 配置。关闭 Ollama 时，页面仍可从项目说明中查看常见台架问题。问答请求只有在线且可信的设备读数，竞赛模拟 pH 不进入模型。
+
+已有本机 Ollama 可继续用基础 Compose。若希望模型服务也在 Docker 里运行：
+
+```powershell
+docker compose -f docker-compose.yml -f compose.competition.yml up -d --build
+docker compose -f docker-compose.yml -f compose.competition.yml exec ollama ollama pull qwen3.5:4b
+```
+
+模型会保存在 Compose 命名卷。若修改 `HYDRO_LLM_MODEL`，下载对应名称。下载完成后在「AI 知识问答」刷新状态。构建镜像可在 `.env` 设置 `HYDRO_DEBIAN_MIRROR`、`HYDRO_PIP_INDEX`、`HYDRO_VISION_PIP_INDEX` 和 `HYDRO_NPM_REGISTRY` 覆盖镜像源。
+
+另有原 MQTT 番茄架且需要容器 Broker 时，可在上述 Compose 命令的 `up` 前加 `--profile legacy-mqtt`。后台的 MQTT 主机名改为 `mqtt`、端口 `1883`。Broker 默认只向本机发布；确需外部番茄架访问时，将 `HYDRO_MQTT_BIND_IP` 设为可信局域网网卡地址并核对防火墙。P4 鱼菜架继续使用 HTTP 5176。
+
+如需把新项目说明导入 Neo4j，在配置好的宿主 Python 环境运行 `python -m backend.import_project_knowledge`。现有知识条目保留，新增条目附带文档路径和 SHA-256。

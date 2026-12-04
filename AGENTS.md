@@ -1,5 +1,7 @@
 # Prototype Instructions
 
+User decision for `aquaponics-p4c6`: 串口屏已选定第 2 版「水路循环」，由 P4 绘制水路、泵状态和明确标注的模拟 pH。国赛参考源为 `name11243/tomatosmart-local`，适配新增本地问答、识别图库、知识导入和可选容器服务。模拟 pH 不提供给模型；摄像头与泵继续使用鱼菜架 P4 协议。
+
 User requirement for `aquaponics-p4c6`: 另一台电脑上的 AI 应能克隆这个分支后，直接从 `docs/aquaponics/deploy.md` 开始部署。最大程度复用现有 Vue、FastAPI、SQLite、Neo4j、账号和 Docker Compose。鱼菜台架用 ESP32-P4/C6 在同一局域网连接和控制，保留原设备协议。仅用于桌面清水演示，三路泵在接线和实体保护确认前保持空载。320×240 串口屏主色调为绿色，先选界面稿，再做最终屏幕工程。部署密钥留在本机。
 
 User requirement for `aquaponics-p4c6`: 上下两支 DS18B20 自带上拉，继续共用 GPIO9，通过 ROM 绑定层位。P4 每约 10 秒从 USB UVC 摄像头抓拍并经已有 Wi-Fi 上传，原识别页接入后台收到的 P4 抓拍。损坏的 pH 传感器比赛期间以显式标注的固定 pH 6.80 模拟值临时代替，仅显示；其他读数仍来源于设备。番茄识别使用用户提供并校验哈希的 `best(3).pt`，权重随本地交付 ZIP，部署路径为 `backend/models/tomato-v1.pt`。

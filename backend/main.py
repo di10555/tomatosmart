@@ -18,6 +18,7 @@ from . import sessions
 from .remote_camera import CameraFrameRequest, fetch_frame, probe
 from . import camera_config
 from .local_ai import local_ai, AIUnavailable
+from .assistant import assistant, AssistantUnavailable
 from . import camera_receiver
 from . import aquaponics
 DEMO=os.getenv('HYDRO_DEMO','1')=='1'
@@ -249,6 +250,38 @@ def ask(v:Question,u=Depends(actor)):
                   detail=v.question,level='info',device=v.device,sources=[k['id'] for k in items],
                   evidence=evidence,flagged=False))
  return result
+class AssistantQuestion(BaseModel):
+ model_config={'str_strip_whitespace':True}
+ question:str=Field(min_length=1,max_length=1000)
+ device:str=Field(default='',max_length=100)
+ model:str=Field(default='',max_length=200)
+ scope:Literal['device','aquaponics']='device'
+
+@app.get('/api/assistant/status')
+def assistant_status(u=Depends(actor)):return assistant.status()
+
+@app.post('/api/assistant/ask')
+def assistant_ask(v:AssistantQuestion,u=Depends(actor)):
+ environment=None
+ device=aquaponics.DEVICE_ID if v.scope=='aquaponics' else v.device
+ if v.scope=='aquaponics':
+  environment=rack_environment()
+ elif device:
+  d=obj('devices',device);samples=s.telemetry(device,1)
+  if samples and samples[-1]['source']==d['source']=='mqtt' and samples[-1]['batch']==d['batch']:
+   sample=samples[-1];age=max(0,time.time()-datetime.fromisoformat(sample['ts']).timestamp())
+   if age<=45:
+    environment={k:sample[k] for k in ('device','batch','ts','source','values','units')}
+    environment.update(age_seconds=round(age),is_stale=False)
+ try:result=assistant.ask(v.question,environment,v.model)
+ except AssistantUnavailable as e:raise HTTPException(503,str(e))
+ evidence={'model':result['model'],'elapsed_seconds':result['elapsed_seconds'],'answer':result['answer'][:2000]}
+ if environment:
+  evidence['rack_environment' if v.scope=='aquaponics' else 'environment']=environment
+ s.put('logs',dict(title='AI 知识问答（本地模型）',detail=v.question,level='info',device=device,
+                   evidence=evidence,flagged=False))
+ return result
+
 class Knowledge(BaseModel):
  model_config={'str_strip_whitespace':True}
  crop:str=Field(default='番茄',min_length=1,max_length=100);environments:list[str]=Field(default_factory=list,max_length=12)
@@ -401,7 +434,8 @@ def save_photo(data,device,batch,owner,name,capture_source):
  except Exception:raise HTTPException(422,'请上传有效的图片')
  id=s.uid();path=s.ROOT/'photos'/f'{id}.jpg';img.save(path,quality=92)
  return s.put('photos',{'id':id,'device':device,'batch':batch,'owner':owner,'url':f'/api/photos/{id}','name':Path(name or 'photo').name,'capture_source':capture_source})
-app.include_router(aquaponics.router(actor, teacher, editor, DEMO, save_photo))
+rack_router, rack_environment = aquaponics.router(actor, teacher, editor, DEMO, save_photo)
+app.include_router(rack_router)
 @app.get('/api/photos/{id}')
 def get_photo(id:str,u=Depends(actor)):
  p=obj('photos',id);return FileResponse(s.ROOT/'photos'/f'{id}.jpg',media_type='image/jpeg')

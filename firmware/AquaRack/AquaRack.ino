@@ -346,7 +346,7 @@ void loop()
         const PhReading ph = readPh();
         const char *phSource = ph.source == PhSource::Simulated ? "simulated" :
                                ph.source == PhSource::Measured ? "measured" : "unavailable";
-        hmiDraw(levels.valid, upper, lower, output, fault, online, ph.value,
+        hmiDraw(levels.valid, upper, lower, output, air, control.mode, fault, online, ph.value,
                 ph.source == PhSource::Simulated, mappedTemperature,
                 tempOk[0] ? tempC[0] : NAN, tempOk[1] ? tempC[1] : NAN);
         char t0[20] = "null", t1[20] = "null", tds[20] = "null", phText[20] = "null";
@@ -368,5 +368,6 @@ void loop()
         Serial.printf("AO_UP=%u AO_DOWN=%u DO_UP=%d DO_DOWN=%d\n",
                       analogRead(PIN_WL_UP_AO), analogRead(PIN_WL_DN_AO), digitalRead(PIN_WL_UP_DO), digitalRead(PIN_WL_DN_DO));
     }
+    hmiUpdate();
     delay(40);
 }

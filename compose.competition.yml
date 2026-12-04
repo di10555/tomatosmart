@@ -1,0 +1,32 @@
+services:
+  api:
+    build:
+      args:
+        DEBIAN_MIRROR: ${HYDRO_DEBIAN_MIRROR:-https://deb.debian.org}
+        PIP_INDEX_URL: ${HYDRO_PIP_INDEX:-https://pypi.org/simple}
+        VISION_PIP_INDEX: ${HYDRO_VISION_PIP_INDEX:-https://pypi.org/simple}
+    environment:
+      HYDRO_OLLAMA_URL: http://ollama:11434
+  web:
+    build:
+      args:
+        NPM_REGISTRY: ${HYDRO_NPM_REGISTRY:-https://registry.npmjs.org}
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: 30m
+    volumes:
+      - ollama-models:/root/.ollama
+  mqtt:
+    image: eclipse-mosquitto:2
+    profiles: [legacy-mqtt]
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto/competition.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto/competition.acl:/mosquitto/config/competition.acl:ro
+    ports:
+      - "${HYDRO_MQTT_BIND_IP:-127.0.0.1}:1883:1883"
+
+volumes:
+  ollama-models:

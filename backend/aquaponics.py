@@ -73,6 +73,29 @@ def router(actor, teacher, editor, demo, save_photo):
     received_at = None
     pending: tuple[Action, float] | None = None
 
+    def environment():
+        with lock:
+            age = time.monotonic() - seen
+            if not device_key() or latest is None or age >= ONLINE_SECONDS:
+                return None
+            sample, stamp = latest, received_at
+        candidates = [
+            ("upper_level", sample.upper if sample.valid and sample.ready else None, "%"),
+            ("lower_level", sample.lower if sample.valid and sample.ready else None, "%"),
+            ("upper_water_temp", sample.temp0 if sample.tempMapped else None, "°C"),
+            ("lower_water_temp", sample.temp1 if sample.tempMapped else None, "°C"),
+            ("tds_signal", sample.tdsMv, "mV"),
+            ("ph", sample.ph if sample.phSource == "measured" else None, "pH"),
+        ]
+        readings = [(name, value, unit) for name, value, unit in candidates if value is not None]
+        if not readings:
+            return None
+        return {
+            "device": DEVICE_ID, "source": "p4_http", "ts": stamp, "age_seconds": round(age, 1),
+            "is_stale": False, "values": {name: value for name, value, _ in readings},
+            "units": {name: unit for name, _, unit in readings},
+        }
+
     @routes.post("/camera", dependencies=[Depends(authenticate_device)])
     async def upload_photo(request: Request):
         return await camera_receiver.receive(request, "aquaponics")
@@ -143,4 +166,4 @@ def router(actor, teacher, editor, demo, save_photo):
         background.add_task(store.log, "鱼菜架请求", f'{user["name"]}请求{ACTIONS[action]}，已排队等待主板领取。')
         return {"queued": True}
 
-    return routes
+    return routes, environment

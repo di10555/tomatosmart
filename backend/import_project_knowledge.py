@@ -28,6 +28,32 @@ SOURCES = [
      '硬件网络与在线状态核对', '设备没有上报数据', '平台连接成功并不证明硬件已经联网并发送遥测',
      '核对 NANANA 网络、服务器实际地址与真实 telemetry、state',
      ['NANANA', '网络', '离线', '在线', '没有数据', '上报'], []),
+    ('MQTT-VERIFY', 'docs/mqtt-protocol.md', '## 验证范围',
+     'MQTT 联调验证范围与边界', '把平台连接成功当成硬件已经在工作', '连接成功、收到遥测与设备真正执行是不同层级，验证边界容易混淆',
+     '核对真实 telemetry、result 回执与 state；验证环境不发布模拟遥测或冒充硬件',
+     ['MQTT', '验证', '遥测', '回执', '边界'], []),
+    ('CAMERA-PUSH', 'docs/camera.md', '## ESP32-P4 推送到电脑',
+     'ESP32-P4 照片推送与接收服务', '远程摄像头提示接收服务已运行但尚未收到照片', '设备端没有把照片 POST 到本机接收服务，或电脑地址与网络不一致',
+     '核对设备上传地址（电脑IP:500/snapshot）、端口 500 与同一局域网，约 20 秒推送一次',
+     ['摄像头', 'ESP32-P4', '照片', '推送', '接收'], []),
+    ('CAMERA-READ', 'docs/camera.md', '## 页面读取与原有摄像头兼容',
+     '远程摄像头页面取图与兼容', '远程摄像头页面取不到画面', '摄像头服务路径与平台接收服务路径混用，或地址不可达',
+     '按页面检测结果填写直接返回图片的地址，并区分设备摄像头服务与本机接收服务',
+     ['摄像头', '页面', '地址', '兼容'], []),
+    ('NEO4J-DATA', 'docs/neo4j.md', '## 数据与查询',
+     'Neo4j 图谱数据与 Cypher 查询', '知识图谱查不到资料或关系', 'Neo4j 不可用或资料未写入图谱；业务库快照不能替代图谱查询',
+     '检查 neo4j 容器与 /api/knowledge/status，资料经编辑页写入 Neo4j；离线时接口返回 503',
+     ['Neo4j', '图谱', 'Cypher', '查询', '资料'], []),
+    ('DEPLOY-OPS', 'docs/project-structure.md', '## 5. 部署与运维',
+     '本机 Docker 部署与运维', '重建后端后页面提示服务暂不可用', 'nginx 缓存了旧 api 容器地址，或数据卷没有持久化',
+     '重建 api 后重启 web；业务数据在 data/app、图谱在 data/neo4j，容器重建不会丢失',
+     ['Docker', '部署', '运维', '数据卷', 'nginx'], []),
+    ('AQUA-CAMERA', 'docs/aquaponics/deploy.md', '## 5. 验收摄像头、识别和 pH',
+     '鱼菜架抓拍、识别与 pH', 'P4 抓拍不到或 pH 显示模拟值', '抓拍依赖主板同网段连接；竞赛模式中的 pH 是展示值',
+     '核对主板上传回执、最新抓拍接收时间和模拟值标识', ['鱼菜共养', 'P4', '摄像头', 'pH'], []),
+    ('AQUA-WIRING', 'docs/aquaponics/wiring.md', '## 端子和供电',
+     '鱼菜架传感器端子与供电', '水温层位混淆或传感器接线异常', '上下层温度通过探头 ROM 编号区分',
+     '按接线教程校验供电和 ROM 绑定', ['鱼菜共养', 'GPIO9', '水温', 'DS18B20'], ['水温']),
 ]
 
 
@@ -42,11 +68,12 @@ def import_sources(root):
         raw = (root / relative).read_bytes()
         text = raw.decode('utf-8-sig')
         start = text.index(heading)
-        end = text.find('\n## ', start + len(heading))
+        level = len(heading) - len(heading.lstrip('#'))
+        end = text.find('\n' + '#' * level + ' ', start + len(heading))
         excerpt = text[start:end if end >= 0 else len(text)].strip()
-        kg.upsert(dict(id=source_id, title=title, crop='番茄', problem=problem,
+        kg.upsert(dict(id=source_id, title=title, crop='鱼菜共养' if key.startswith('AQUA-') else '番茄', problem=problem,
                        cause=cause, measure=measure, tags=tags, environments=environments,
-                       content=excerpt, source=f'项目资料 · {relative} · {heading[3:]}（待核验）',
+                       content=excerpt, source=f'项目资料 · {relative} · {heading.lstrip("#").strip()}（待核验）',
                        source_path=relative, source_sha256=sha256(raw).hexdigest(),
                        source_kind='project_document', verified=False,
                        created_at=now(), owner='teacher'))
