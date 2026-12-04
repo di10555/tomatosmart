@@ -64,7 +64,7 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 
 - 容器使用仓库原有 Compose，网页由原有 Vue 应用提供，FastAPI 处理台架请求；端口 5176 同时服务网页和主板。
 - `data/app` 和 `data/neo4j` 保存本次环境的数据。迁移旧档案需另备份，重新克隆只获得源码和配置样例。
-- 第 2 版「水路循环」已提供串口绘制代码与屏端烧录文件。用新版 P4 固件配合 `firmware/hmi/AquaRack.tft`，见 [屏幕说明](screen.md)。
+- 第 2 版「水路循环」支持触摸调控。用新版 P4 固件配合 `firmware/hmi/AquaRack.tft`，将屏 TX 接 GPIO16（P6-27），见 [屏幕说明](screen.md)。
 - [项目与验收范围](project.md) 记录实机待测项。
 
 ## 6. 国赛版功能

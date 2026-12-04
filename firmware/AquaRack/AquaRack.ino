@@ -38,6 +38,9 @@ static bool tempOk[2];
 static uint32_t bootId;
 static bool flowFault;
 static bool invalidFault;
+static bool airOutput;
+enum class AirMode { Automatic, On, Off };
+static AirMode airMode = AirMode::Automatic;
 
 /* ---------------- 继电器 ---------------- */
 static int relayLevel(bool on)
@@ -287,6 +290,19 @@ static bool flowStopped(AquaPump pump, float level, uint32_t now)
     return now - since >= 12000;
 }
 
+static int faultCode()
+{
+    if (invalidFault) return 4;
+    if (flowFault) return 6;
+    switch (control.fault) {
+    case AQUA_PUMP_TIMEOUT: return 5;
+    case AQUA_LOWER_TANK_LOW: return 3;
+    case AQUA_LEVEL_INVALID: return 4;
+    case AQUA_BAD_CONFIG: return 9;
+    default: return 0;
+    }
+}
+
 void loop()
 {
     const uint32_t now = millis();
@@ -310,7 +326,13 @@ void loop()
     readLevels(&levels, &upper, &lower, now);
     const bool permitted = ENABLE_LOADS && LEVELS_CALIBRATED;
     const bool online = lanHealthy(now);
-    const char action = lanCommand();
+    const char webAction = lanCommand();
+    const char touchAction = hmiReadAction(now, HmiControls{
+        permitted, online, levels.valid, levels.lower_above_min,
+        levels.upper_above_min, airOutput, faultCode()
+    });
+    const char action = (webAction == 'S' || touchAction == 'S') ? 'S' :
+                        touchAction != '.' ? touchAction : webAction;
     AquaRequest request = AQUA_NONE;
     if (!permitted || !online || action == 'S') request = AQUA_STOP;
     else if (action == 'X' && levels.valid && levels.lower_above_min) {
@@ -331,18 +353,20 @@ void loop()
         output = aqua_step(&control, levels, AQUA_STOP, now);
     }
     applyPumps(output);
-    const bool air = permitted && online && levels.valid && !invalidFault && !flowFault &&
-                     control.fault == AQUA_NO_FAULT && control.mode != AQUA_STOP;
+    const bool airSafe = permitted && online && levels.valid && faultCode() == 0;
+    if (!airSafe || action == 'S') airMode = AirMode::Automatic;
+    else if (action == 'O' && levels.lower_above_min) airMode = AirMode::On;
+    else if (action == 'B') airMode = AirMode::Off;
+    if (!levels.lower_above_min && airMode == AirMode::On) airMode = AirMode::Automatic;
+    const bool air = airSafe && (airMode == AirMode::On ||
+                     (airMode == AirMode::Automatic && control.mode != AQUA_STOP));
     relayWrite(PIN_RELAY_AIR, air);
+    airOutput = air;
 
     static uint32_t uiAt;
     if (now - uiAt >= 1000) {
         uiAt = now;
-        const int fault = invalidFault ? 4 : flowFault ? 6 :
-                          control.fault == AQUA_PUMP_TIMEOUT ? 5 :
-                          control.fault == AQUA_LOWER_TANK_LOW ? 3 :
-                          control.fault == AQUA_LEVEL_INVALID ? 4 :
-                          control.fault == AQUA_BAD_CONFIG ? 9 : 0;
+        const int fault = faultCode();
         const PhReading ph = readPh();
         const char *phSource = ph.source == PhSource::Simulated ? "simulated" :
                                ph.source == PhSource::Measured ? "measured" : "unavailable";

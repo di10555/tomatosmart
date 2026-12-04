@@ -1,5 +1,7 @@
 # Prototype Instructions
 
+User decision for `aquaponics-p4c6`: 第 2 版「水路循环」串口屏必须支持触摸调控。采用双向 UART，屏 RX 接 GPIO6、屏 TX 接 GPIO16。触摸与网页共用泵保护，启动与复位二次确认，同时提交时停止优先，pH 模拟值仅展示。
+
 User decision for `aquaponics-p4c6`: 串口屏已选定第 2 版「水路循环」，由 P4 绘制水路、泵状态和明确标注的模拟 pH。国赛参考源为 `name11243/tomatosmart-local`，适配新增本地问答、识别图库、知识导入和可选容器服务。模拟 pH 不提供给模型；摄像头与泵继续使用鱼菜架 P4 协议。
 
 User requirement for `aquaponics-p4c6`: 另一台电脑上的 AI 应能克隆这个分支后，直接从 `docs/aquaponics/deploy.md` 开始部署。最大程度复用现有 Vue、FastAPI、SQLite、Neo4j、账号和 Docker Compose。鱼菜台架用 ESP32-P4/C6 在同一局域网连接和控制，保留原设备协议。仅用于桌面清水演示，三路泵在接线和实体保护确认前保持空载。320×240 串口屏主色调为绿色，先选界面稿，再做最终屏幕工程。部署密钥留在本机。
