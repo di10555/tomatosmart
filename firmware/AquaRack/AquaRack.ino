@@ -43,13 +43,14 @@ enum class AirMode { Automatic, On, Off };
 static AirMode airMode = AirMode::Automatic;
 
 /* ---------------- 继电器 ---------------- */
-static int relayLevel(bool on)
+static int relayLevel(int pin, bool on)
 {
-    if (RELAY_ACTIVE_LOW) return on ? LOW : HIGH;
-    return on ? HIGH : LOW;
+    const bool activeLow = pin == PIN_RELAY_RET ? AQUA_RETURN_ACTIVE_LOW :
+                           pin == PIN_RELAY_LIFT ? AQUA_LIFT_ACTIVE_LOW : AQUA_AIR_ACTIVE_LOW;
+    return on == activeLow ? LOW : HIGH;
 }
 
-static void relayWrite(int pin, bool on) { digitalWrite(pin, relayLevel(on)); }
+static void relayWrite(int pin, bool on) { gpio_set_level((gpio_num_t)pin, relayLevel(pin, on)); }
 
 static AquaPump applied = AQUA_PUMPS_OFF;
 static void applyPumps(AquaPump p)
@@ -210,11 +211,10 @@ static void readLevels(AquaLevels *lv, float *upPct, float *loPct, uint32_t now)
     lv->valid           = u.valid && d.valid;
 }
 
-static void showLights(int pin)
+static bool showLights(int pin, bool on)
 {
-    if (!rmtInit(pin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_2, 10000000)) return;
     AquaRgb colors[AQUA_LED_COUNT];
-    aqua_demo_colors(colors, 24, false);
+    aqua_demo_colors(colors, on ? 24 : 0, false);
     rmt_data_t symbols[AQUA_LED_COUNT * 24 + 1]{};
     unsigned i = 0;
     for (auto pixel : colors) {
@@ -231,22 +231,64 @@ static void showLights(int pin)
     }
     symbols[i].duration0 = 1600;
     symbols[i].duration1 = 1600;
-    rmtWrite(pin, symbols, i + 1, 30);
+    return rmtWrite(pin, symbols, i + 1, 10);
+}
+
+static const char *lightState = "disabled";
+static bool stripsReady;
+
+static void setLights(bool on)
+{
+    if (!stripsReady) return;
+    const bool a = showLights(PIN_LED_A, on);
+    const bool b = showLights(PIN_LED_B, on);
+    if (a && b) {
+        lightState = on ? "segmented" : "off";
+    } else {
+        showLights(PIN_LED_A, false);
+        showLights(PIN_LED_B, false);
+        lightState = "error";
+        Serial.printf("WS2812 write failed: GPIO%d=%d GPIO%d=%d\n", PIN_LED_A, a, PIN_LED_B, b);
+    }
+}
+
+static void initLights()
+{
+    if (!ENABLE_LED) return;
+    const bool a = rmtInit(PIN_LED_A, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000);
+    const bool b = rmtInit(PIN_LED_B, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000);
+    stripsReady = a && b;
+    if (stripsReady) {
+        setLights(false);
+    } else {
+        if (a) showLights(PIN_LED_A, false);
+        if (b) showLights(PIN_LED_B, false);
+        lightState = "error";
+        Serial.printf("WS2812 init failed: GPIO%d=%d GPIO%d=%d\n", PIN_LED_A, a, PIN_LED_B, b);
+    }
 }
 
 static void initRelay(int pin)
 {
-    gpio_set_level((gpio_num_t)pin, relayLevel(false));
-    pinMode(pin, OUTPUT);
-    relayWrite(pin, false);
+    const auto gpio = (gpio_num_t)pin;
+    const int off = relayLevel(pin, false);
+    gpio_set_level(gpio, off);
+    gpio_config_t io{};
+    io.pin_bit_mask = 1ULL << pin;
+    io.mode = GPIO_MODE_OUTPUT;
+    gpio_config(&io);
+    gpio_set_level(gpio, off);
 }
 
 void setup()
 {
-    Serial.begin(115200);
     initRelay(PIN_RELAY_LIFT);
     initRelay(PIN_RELAY_RET);
     initRelay(PIN_RELAY_AIR);
+    Serial.begin(115200);
+    Serial.printf("Relay OFF levels: lift GPIO%d=%d, return GPIO%d=%d, air GPIO%d=%d\n",
+                  PIN_RELAY_LIFT, relayLevel(PIN_RELAY_LIFT, false), PIN_RELAY_RET, relayLevel(PIN_RELAY_RET, false),
+                  PIN_RELAY_AIR, relayLevel(PIN_RELAY_AIR, false));
     pinMode(PIN_WL_UP_DO, INPUT_PULLUP);
     pinMode(PIN_WL_DN_DO, INPUT_PULLUP);
     analogReadResolution(12);
@@ -266,7 +308,7 @@ void setup()
     aqua_init(&control, AquaConfig{150, LIFT_LIMIT_MS, RETURN_LIMIT_MS}, now);
     scanRoms();
     bootId = esp_random();
-    if (ENABLE_LED) { showLights(PIN_LED_A); showLights(PIN_LED_B); }
+    initLights();
     lanBegin();
     cameraBegin();
 }
@@ -353,15 +395,18 @@ void loop()
         output = aqua_step(&control, levels, AQUA_STOP, now);
     }
     applyPumps(output);
-    const bool airSafe = permitted && online && levels.valid && faultCode() == 0;
+    const bool airSafe = permitted && online && levels.valid && levels.lower_above_min && faultCode() == 0;
     if (!airSafe || action == 'S') airMode = AirMode::Automatic;
-    else if (action == 'O' && levels.lower_above_min) airMode = AirMode::On;
+    else if (action == 'O') airMode = AirMode::On;
     else if (action == 'B') airMode = AirMode::Off;
-    if (!levels.lower_above_min && airMode == AirMode::On) airMode = AirMode::Automatic;
     const bool air = airSafe && (airMode == AirMode::On ||
                      (airMode == AirMode::Automatic && control.mode != AQUA_STOP));
     relayWrite(PIN_RELAY_AIR, air);
     airOutput = air;
+    if (online && action != 'S') {
+        if (webAction == 'N') setLights(true);
+        if (webAction == 'F') setLights(false);
+    }
 
     static uint32_t uiAt;
     if (now - uiAt >= 1000) {
@@ -378,15 +423,18 @@ void loop()
         if (tempOk[1]) snprintf(t1, sizeof t1, "%.2f", tempC[1]);
         if (ENABLE_TDS_AO) snprintf(tds, sizeof tds, "%lu", (unsigned long)analogReadMilliVolts(PIN_TDS));
         if (isfinite(ph.value)) snprintf(phText, sizeof phText, "%.2f", ph.value);
-        char json[490];
+        char json[512];
         snprintf(json, sizeof json,
                  "{\"boot\":%lu,\"upper\":%.1f,\"lower\":%.1f,\"temp0\":%s,\"temp1\":%s,"
                  "\"tempMapped\":%s,\"ph\":%s,\"phSource\":\"%s\","
-                 "\"tdsMv\":%s,\"valid\":%s,\"ready\":%s,\"mode\":%d,\"pump\":%d,\"air\":%s,\"fault\":%d}",
+                 "\"tdsMv\":%s,\"valid\":%s,\"ready\":%s,\"mode\":%d,\"pump\":%d,\"air\":%s,\"fault\":%d,"
+                 "\"protocol\":2,\"upperWet\":%s,\"lowerWet\":%s,\"led\":\"%s\",\"cameraState\":\"%s\"}",
                  (unsigned long)bootId, upper, lower, t0, t1,
                  mappedTemperature ? "true" : "false", phText, phSource, tds,
                  levels.valid ? "true" : "false", permitted ? "true" : "false",
-                 (int)control.mode, (int)output, air ? "true" : "false", fault);
+                 (int)control.mode, (int)output, air ? "true" : "false", fault,
+                 levels.upper_above_min ? "true" : "false", levels.lower_above_min ? "true" : "false",
+                 lightState, cameraStatus());
         lanSubmit(json);
         Serial.println(json);
         Serial.printf("AO_UP=%u AO_DOWN=%u DO_UP=%d DO_DOWN=%d\n",

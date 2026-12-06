@@ -19,6 +19,13 @@ const actuators=[['pump','水泵','water-flash-line','循环营养液，保持�
 function currentRoute(){const id=location.hash.slice(1)||'overview';if(id==='settings'){history.replaceState(null,'','#iot');return 'iot'}return id}
 const route=ref(currentRoute()),subtab=ref('问答'),user=ref(null),deviceId=ref(''),devices=ref([]),answer=ref(null),question=ref('番茄叶片发黄怎么办？'),selection=ref('暂无关系'),sources=ref([]),rows=ref([]),tasks=ref([]),submissions=ref([]),alerts=ref([]),commands=ref([]),trend=ref([]),period=ref('day'),metric=ref('ph'),filter=ref(''),batchFilter=ref(''),loading=ref(false),message=ref(''),error=ref(''),mqtt=ref({connected:false}),busy=ref(false),profile=ref(false),loginOpen=ref(false),loginRole=ref('teacher'),loginPassword=ref(''),demo=ref(true),uploadEl=ref(),cameraEl=ref(),photoPurpose=ref('archive'),recognition=ref(null),compare=ref([]),recognitionDemo=ref(false),graphRef=ref(),trendRef=ref(),workspace=ref(),cameraOpen=ref(false),cameraMode=ref('local'),remoteCameraUrl=ref(''),savedCameraUrl=ref(''),pendingPhoto=ref(null),mqttDrawerOpen=ref(false);let timer,poll;
 const rackCapture=ref(false);
+const rackNav=['aquaponics','鱼菜台架','fish-line','鱼菜共养台架'];
+const deviceNav=computed(()=>rackCapture.value ? [...nav.slice(0,3),rackNav,...nav.slice(3)] : nav);
+const mobileNav=computed(()=>[
+ rackCapture.value ? rackNav : ['overview','监控','home-5-fill'],
+ ['maturity','拍照','camera-fill'],['archives','记录','folder-open-fill'],['knowledge','问答','book-open-fill'],
+ ['growth','科普','seedling-line'],['profile','我的','account-circle-fill'],
+]);
 const dialog=reactive({open:false,title:'',fields:[],data:{},action:null,description:''});
 const queryBusy=ref(false),modelStatus=ref({ready:false,state:'loading'}),confidencePercent=ref(65);
 const modelNotice=computed(()=>modelStatus.value.ready?'番茄成熟度模型已就绪 · 可识别未成熟、半成熟、成熟':modelStatus.value.error||(modelStatus.value.state==='not_configured'?'识别模型尚未配置，请联系管理员。':'识别模型暂不可用，请稍后重试。'));
@@ -66,8 +73,8 @@ function control(key,state){const name=actuators.find(a=>a[0]===key)[1];show('�
 function hardwareCommand({cmd,data,label}){show('确认设备控制',[],{},async()=>{await api(`/devices/${deviceId.value}/protocol-commands`,{cmd,data,confirmed:true});notify('指令已发送，等待设备回执与状态同步')},`${current.value.name} · ${label}\n本次操作会发送到真实设备。页面等待设备上报状态后更新。`)}
 function rackCommand({action,label}){
  const send=async()=>{await api('/aquaponics/control',{action,confirmed:true});notify('请求已排队，等待主板领取')};
- if(action==='S'){run(send);return}
- show('确认设备控制',[],{},send,`鱼菜共养台架 · ${label}\n请求有效期 3 秒。请观察设备上报和实际出水。`);
+ if(['S','B','F'].includes(action)){run(send);return}
+ show('确认设备控制',[],{},send,`鱼菜共养台架 · ${label}\n请求有效期 3 秒。操作结果以主板随后上报的状态为准。`);
 }
 function modeChange(){if(current.value.hardware_mode){const next=current.value.mode==='manual'?'auto':'manual';show('切换设备工作模式',[],{},async()=>{await api(`/devices/${deviceId.value}/mode`,{mode:next,confirmed:true});notify('请求已发送，等待设备 state 同步')},'通过协议 CMD 08 切换 ESP32 工作模式。AI 智控在设备固件中运行。');return}const mode=current.value.mode==='manual'?'auto':'manual';if(mode==='manual'){run(async()=>{await api(`/devices/${deviceId.value}/mode`,{mode});await refresh();notify('已切换手动模式')});return}show('启用自动策略',[],{},async()=>{await api(`/devices/${deviceId.value}/mode`,{mode,confirmed:true});notify('阈值自动策略已启用')},'规则：液位低于 20% 关闭水泵；光照低于 8500 lx 开灯、高于 10000 lx 关灯；空气温度高于 29°C 开通风、低于 27°C 关通风；湿度低于 50% 开水雾、高于 60% 关水雾。\n每 10 秒评估一次。遥测过期、MQTT 断开或回执超时会暂停策略。'+(current.value.source==='demo'?'\n当前设备只模拟执行。':'\n确认后可能向真实设备发送控制指令。'))}
 
@@ -117,8 +124,8 @@ onBeforeUnmount(()=>{clearInterval(poll);clearTimeout(timer);closeCamera();setSe
 <template>
 <div class="app-shell">
  <header class="topbar"><div class="brand"><i class="ri-leaf-fill"/><strong>智慧劳动与科技教育平台</strong><span class="brand-divider"/><span class="brand-context">课堂教学 · 劳动实践 · 科技探究</span></div><div class="top-actions"><span class="campus-context"><i class="ri-building-4-fill"/> {{current.group||'番茄水培课堂'}}</span><span class="lab-context"><i class="ri-layout-grid-line"/><select aria-label="选择设备" v-model="deviceId"><option v-if="!devices.length" value="">未添加设备</option><option v-for="d in devices" :key="d.id" :value="d.id">{{d.name}}</option></select></span><span class="header-date"><i class="ri-calendar-line"/> {{dateLabel}}　{{weekdayLabel}}</span><button class="notification-button" aria-label="查看预警" @click="go('alerts')"><i class="ri-notification-3-fill"/><b v-if="alerts.length">{{alerts.length}}</b></button><div class="user-wrap"><button class="user-button" @click="profile=!profile"><i class="ri-account-circle-fill"/> {{user?.name||'登录'}} <i class="ri-arrow-down-s-line"/></button><div v-if="profile" class="user-menu"><p>本地角色账户 · {{user?.role}}</p><button @click="go('profile')">个人中心</button><button @click="go('alerts')">预警中心</button><button @click="loginOpen=true;profile=false">切换身份</button></div></div></div></header>
- <aside class="sidebar"><button v-for="n in nav" :key="n[0]" :class="{active:route===n[0]}" :aria-label="n[3]" @click="go(n[0])"><i :class="'ri-'+n[2]"/><span>{{n[1]}}</span></button><div class="sidebar-art"><img :src="campusSidebar" alt="用劳动创造美好，用科技点亮未来"/></div></aside>
- <nav class="mobile-nav" aria-label="移动端导航"><button v-for="n in [['overview','监控','home-5-fill'],['maturity','拍照','camera-fill'],['archives','记录','folder-open-fill'],['knowledge','问答','book-open-fill'],['growth','科普','seedling-line'],['profile','我的','account-circle-fill']]" :class="{active:route===n[0]}" @click="go(n[0])"><i :class="'ri-'+n[2]"/><span>{{n[1]}}</span></button></nav>
+ <aside class="sidebar"><button v-for="n in deviceNav" :key="n[0]" :class="{active:route===n[0]}" :aria-label="n[3]" @click="go(n[0])"><i :class="'ri-'+n[2]"/><span>{{n[1]}}</span></button><div class="sidebar-art"><img :src="campusSidebar" alt="用劳动创造美好，用科技点亮未来"/></div></aside>
+ <nav class="mobile-nav" aria-label="移动端导航"><button v-for="n in mobileNav" :key="n[0]" :class="{active:route===n[0]}" @click="go(n[0])"><i :class="'ri-'+n[2]"/><span>{{n[1]}}</span></button></nav>
  <main class="main" ref="workspace">
  <div v-if="error" class="error-banner" role="alert"><i class="ri-error-warning-line"/> {{error}}<button aria-label="关闭错误提示" @click="error=''">关闭</button></div>
  <KnowledgeWorkspace v-if="route==='knowledge'&&user" :key="user.role" :device-id="deviceId" :can-teach="canTeach" :can-edit="canEdit" @error="error=$event" @notify="notify" @screenshot="run(()=>saveScreenshot('graph'))"/>
@@ -177,7 +184,7 @@ onBeforeUnmount(()=>{clearInterval(poll);clearTimeout(timer);closeCamera();setSe
  </template>
  <div v-if="loading" class="loading-line">正在加载…</div>
  </main>
- <footer class="context-bar"><div><i class="ri-bar-chart-fill"/><strong>当前环境</strong><span>pH {{values.ph??'—'}}</span><span>·</span><span>EC {{formatMetricValue('ec',values.ec)}} mS/cm</span><span>·</span><span>水温 {{values.water_temp??'—'}}°C</span><span>·</span><span>{{current.source==='demo'?'演示数据':current.online?'实时数据':'等待遥测'}}</span></div><div><button class="text-button link-blue" @click="go('iot')">前往物联网检查 <i class="ri-arrow-right-line"/></button><span class="footer-divider"/><span><b :class="['status-dot',{online:mqtt.connected}]"/> MQTT · {{mqtt.connected?'已连接':'未连接'}}</span></div></footer>
+ <footer v-if="route!=='aquaponics'" class="context-bar"><div><i class="ri-bar-chart-fill"/><strong>当前环境</strong><span>pH {{values.ph??'—'}}</span><span>·</span><span>EC {{formatMetricValue('ec',values.ec)}} mS/cm</span><span>·</span><span>水温 {{values.water_temp??'—'}}°C</span><span>·</span><span>{{current.source==='demo'?'演示数据':current.online?'实时数据':'等待遥测'}}</span></div><div><button class="text-button link-blue" @click="go('iot')">前往物联网检查 <i class="ri-arrow-right-line"/></button><span class="footer-divider"/><span><b :class="['status-dot',{online:mqtt.connected}]"/> MQTT · {{mqtt.connected?'已连接':'未连接'}}</span></div></footer>
  <div v-if="message" class="toast" role="status"><i class="ri-checkbox-circle-line"/>{{message}}</div>
  <MqttConfigDrawer v-if="mqttDrawerOpen" :mqtt="mqtt" @close="mqttDrawerOpen=false" @changed="refresh"/>
 

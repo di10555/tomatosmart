@@ -18,11 +18,24 @@ let poll, cameraPoll;
 let loading = false;
 
 const commands = [
-  ['A', '自动循环'], ['L', '提升一次'], ['R', '回流一次'],
-  ['X', '复位故障'], ['S', '全部停止'],
+  ['A', '双泵自动循环'], ['L', '提升一次'], ['R', '回流一次'],
+  ['O', '开启增氧'], ['B', '关闭增氧'], ['X', '复位故障'], ['S', '全部停泵'],
 ];
+const lightCommands = [['N', '开启四色补光'], ['F', '关闭补光']];
+const commandLabels = Object.fromEntries([...commands, ...lightCommands]);
 const modes = { 1:'已停止', 2:'自动循环', 3:'提升一次', 4:'回流一次' };
 const faults = { 0:'无', 3:'下层水位过低', 4:'液位信号异常', 5:'泵运行超时', 6:'水位未按预期变化', 9:'固件配置错误' };
+const lightLabels = { disabled: '固件未启用', off: '已关闭', segmented: '四色补光中', error: '主板报告灯带驱动异常' };
+const cameraStates = {
+  disabled: '固件未启用 USB 摄像头',
+  config_error: '主板摄像头上传配置有误',
+  psram_error: '主板未检测到 PSRAM，请检查烧录选项',
+  usb_error: '主板 USB 主机或摄像头驱动异常',
+  waiting_camera: '主板正在查找支持 MJPEG 的 USB 摄像头',
+  waiting_wifi: '主板正在等待 Wi-Fi',
+  waiting_frame: '主板正在等待完整的 MJPEG 照片',
+  upload_error: '主板已抓拍，后端上传未成功，请查看主板串口的 HTTP 状态',
+};
 const sample = computed(() => status.value?.online ? status.value.sample : null);
 const level = computed(() => sample.value?.valid ? sample.value : null);
 const actuators = computed(() => [
@@ -49,10 +62,7 @@ async function refresh() {
 }
 
 function allow(action) {
-  if (!status.value?.can_control || !sample.value) return false;
-  if (action === 'S') return true;
-  if (status.value.pending || !sample.value.ready || !sample.value.valid) return false;
-  return action === 'X' ? !!sample.value.fault : !sample.value.fault;
+  return status.value?.allowed_actions?.includes(action) ?? false;
 }
 
 function reading(value, unit, digits = 0) {
@@ -63,7 +73,9 @@ async function refreshCamera() {
   if (!status.value?.enabled || lifetime.signal.aborted) return;
   try {
     const next = await rackCamera(AbortSignal.any([lifetime.signal, AbortSignal.timeout(2200)]));
-    if (camera.value?.image !== next.image) previewFailed.value = false;
+    if (camera.value?.image !== next.image || camera.value?.received_at !== next.received_at) {
+      previewFailed.value = false;
+    }
     camera.value = next;
     cameraError.value = '';
   } catch (err) {
@@ -139,15 +151,28 @@ onBeforeUnmount(() => {
       <p v-if="sample?.fault" class="notice rack-note" role="alert">主板故障 E{{ sample.fault }} · {{ faults[sample.fault] ?? '请检查台架' }}</p>
       <p v-else-if="sample && !sample.ready" class="rack-note">台架模式，泵负载尚未解锁。</p>
       <p v-else-if="sample && !sample.valid" class="rack-note">等待有效液位，启动操作已锁定。</p>
+      <p v-else-if="sample?.upperWet === false || sample?.lowerWet === false" class="rack-note">
+        {{ sample.lowerWet === false ? '下层缺水，提升和增氧已锁定。' : '' }}
+        {{ sample.upperWet === false ? '上层水位过低，回流已锁定。' : '' }}
+      </p>
+      <p v-if="sample && sample.protocol < 2" class="rack-note">请更新主板固件以启用网页增氧和灯带控制。</p>
       <p v-if="status?.enabled && !status.can_control" class="rack-note">控制需使用启用密码登录的教师或管理员账号。</p>
       <div v-if="status?.can_control" class="actions rack-actions">
-        <button v-for="[action, label] in commands" :key="action" type="button"
+        <button v-for="[action, label] in commands.filter(([action]) => !['O', 'B'].includes(action) || sample?.protocol === 2)" :key="action" type="button"
           :class="{ primary: action === 'A' }" :disabled="busy || !allow(action)"
           @click="emit('command', { action, label })">{{ label }}</button>
       </div>
       <div class="panel-bottom">
-        <span v-if="status?.pending" role="status">等待主板领取{{ commands.find(([action]) => action === status.pending)?.[1] }}请求</span>
+        <span v-if="status?.pending" role="status">等待主板领取{{ commandLabels[status.pending] }}请求</span>
         <span v-if="status?.received_at">最近接收 {{ new Date(status.received_at).toLocaleTimeString('zh-CN') }}</span>
+      </div>
+    </section>
+    <section v-if="sample?.protocol === 2" class="panel rack-camera">
+      <div class="panel-heading"><h2>WS2812 补光</h2><small>{{ lightLabels[sample.led] || '等待设备状态' }}</small></div>
+      <p class="rack-note">两根灯带各 29 颗，蓝 7、紫 7、红 7、白 8。</p>
+      <div v-if="status?.can_control" class="actions rack-actions">
+        <button v-for="[action, label] in lightCommands" :key="action" type="button"
+          :disabled="busy || !allow(action)" @click="emit('command', { action, label })">{{ label }}</button>
       </div>
     </section>
     <section v-if="status?.enabled" class="panel rack-camera">
@@ -156,6 +181,7 @@ onBeforeUnmount(() => {
         <img v-if="camera?.image && !previewFailed" :src="camera.image" alt="P4 USB 摄像头最新抓拍" @error="previewFailed = true" />
         <p v-else>{{ cameraError || (camera?.stale ? '超过 30 秒未收到新照片' : previewFailed ? '正在等待下一张照片' : '等待 P4 上传照片') }}</p>
       </div>
+      <p v-if="cameraStates[sample?.cameraState]" class="rack-note">{{ cameraStates[sample.cameraState] }}</p>
       <div class="panel-bottom" v-if="camera?.received_at">
         <span>后端最近接收 {{ new Date(camera.received_at).toLocaleTimeString('zh-CN') }}</span>
       </div>

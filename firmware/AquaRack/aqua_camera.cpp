@@ -12,12 +12,16 @@ namespace {
 
 constexpr size_t FRAME_BYTES = 256 * 1024;
 constexpr uint32_t CAPTURE_INTERVAL_MS = 10000;
+constexpr uint32_t CAPTURE_RETRY_MS = 2000;
 SemaphoreHandle_t captureLock;
 SemaphoreHandle_t captureReady;
 uint8_t *jpeg;
 size_t jpegSize;
 bool captureRequested;
 std::atomic<bool> streamLost{false};
+std::atomic<const char *> state{"disabled"};
+
+void setState(const char *next) { state.store(next); }
 
 bool onFrame(const uvc_host_frame_t *frame, void *)
 {
@@ -27,8 +31,10 @@ bool onFrame(const uvc_host_frame_t *frame, void *)
         frame->data[0] == 0xff && frame->data[1] == 0xd8) {
         // Some cameras pad the end of a frame. Send only through the JPEG EOI.
         size_t end = size;
-        while (end > 2 && frame->data[end - 1] == 0) --end;
-        if (end >= 4 && frame->data[end - 2] == 0xff && frame->data[end - 1] == 0xd9) {
+        const size_t minEnd = size > 260 ? size - 256 : 4;
+        while (end >= minEnd &&
+               (frame->data[end - 2] != 0xff || frame->data[end - 1] != 0xd9)) --end;
+        if (end >= minEnd) {
             memcpy(jpeg, frame->data, end);
             jpegSize = end;
             captureRequested = false;
@@ -46,21 +52,26 @@ void onStreamEvent(const uvc_host_stream_event_data_t *event, void *)
     }
 }
 
-void uploadJpeg(const String &url, size_t size)
+bool uploadJpeg(const String &url, size_t size)
 {
     WiFiClient tcp;
     HTTPClient http;
     http.setConnectTimeout(1200);
-    http.setTimeout(2500);
-    if (!http.begin(tcp, url)) return;
+    http.setTimeout(4000);
+    http.setReuse(false);
+    if (!http.begin(tcp, url)) {
+        Serial.println("UVC snapshot: invalid upload URL");
+        return false;
+    }
     http.addHeader("Content-Type", "image/jpeg");
     http.addHeader("X-Device-Key", DEVICE_KEY);
     const int result = http.POST(jpeg, size);
     Serial.printf("UVC snapshot: %u bytes, HTTP %d\n", (unsigned)size, result);
     http.end();
+    return result >= 200 && result < 300;
 }
 
-bool captureAndUpload(const String &url)
+size_t captureJpeg()
 {
     xSemaphoreTake(captureLock, portMAX_DELAY);
     xSemaphoreTake(captureReady, 0);
@@ -68,19 +79,14 @@ bool captureAndUpload(const String &url)
     captureRequested = true;
     xSemaphoreGive(captureLock);
 
-    xSemaphoreTake(captureReady, pdMS_TO_TICKS(1800));
+    xSemaphoreTake(captureReady, pdMS_TO_TICKS(2300));
 
     xSemaphoreTake(captureLock, portMAX_DELAY);
     captureRequested = false;
     const size_t size = jpegSize;
     xSemaphoreGive(captureLock);
-    // Only this task arms the next copy, so the upload buffer stays stable here.
-    if (size && !streamLost.load()) {
-        uploadJpeg(url, size);
-        return true;
-    }
-    Serial.println("UVC snapshot: no complete MJPEG frame in capture window");
-    return false;
+    // This task alone arms the next copy, so the buffer stays stable during upload.
+    return streamLost.load() ? 0 : size;
 }
 
 void cameraTask(void *)
@@ -92,6 +98,7 @@ void cameraTask(void *)
     const uvc_host_driver_config_t driver = {4096, 5, 0, true, nullptr, nullptr};
     const esp_err_t installed = uvc_host_install(&driver);
     if (installed != ESP_OK) {
+        setState("usb_error");
         Serial.printf("UVC install: %s\n", esp_err_to_name(installed));
         vTaskDelete(nullptr);
         return;
@@ -100,14 +107,16 @@ void cameraTask(void *)
     const uvc_host_stream_format_t formats[] = {
         {640, 480, 0, UVC_VS_FORMAT_MJPEG},
         {320, 240, 0, UVC_VS_FORMAT_MJPEG},
+        {640, 360, 0, UVC_VS_FORMAT_MJPEG},
+        {800, 600, 0, UVC_VS_FORMAT_MJPEG},
+        {1280, 720, 0, UVC_VS_FORMAT_MJPEG},
     };
-    unsigned misses = 0;
-    uint32_t lastCapture = millis() - CAPTURE_INTERVAL_MS;
+    unsigned formatIndex = 0;
     for (;;) {
         uvc_host_stream_config_t config{};
         config.frame_cb = onFrame;
         config.event_cb = onStreamEvent;
-        config.vs_format = formats[misses % 2];
+        config.vs_format = formats[formatIndex];
         config.advanced.number_of_frame_buffers = 2;
         config.advanced.frame_size = FRAME_BYTES;
         config.advanced.frame_heap_caps = MALLOC_CAP_SPIRAM;
@@ -121,25 +130,47 @@ void cameraTask(void *)
             if (err == ESP_OK) {
                 Serial.printf("UVC MJPEG %ux%u online\n", config.vs_format.h_res, config.vs_format.v_res);
                 unsigned missedFrames = 0;
+                uint32_t lastAttempt = millis() - CAPTURE_INTERVAL_MS;
+                uint32_t interval = CAPTURE_RETRY_MS;
+                setState("waiting_frame");
                 while (!streamLost.load()) {
                     const uint32_t now = millis();
-                    if (now - lastCapture >= CAPTURE_INTERVAL_MS && WiFi.status() == WL_CONNECTED) {
-                        lastCapture = now;
-                        missedFrames = captureAndUpload(url) ? 0 : missedFrames + 1;
-                        if (missedFrames >= 3) break;
+                    if (WiFi.status() != WL_CONNECTED) {
+                        setState("waiting_wifi");
+                        interval = CAPTURE_RETRY_MS;
+                    } else if (now - lastAttempt >= interval) {
+                        lastAttempt = now;
+                        const size_t size = captureJpeg();
+                        if (size) {
+                            missedFrames = 0;
+                            const bool uploaded = uploadJpeg(url, size);
+                            setState(uploaded ? "uploaded" : "upload_error");
+                            interval = uploaded ? CAPTURE_INTERVAL_MS : CAPTURE_RETRY_MS;
+                        } else {
+                            setState("waiting_frame");
+                            interval = CAPTURE_RETRY_MS;
+                            Serial.println("UVC snapshot: no complete MJPEG frame in capture window");
+                            if (++missedFrames >= 2) break;
+                        }
                     }
                     vTaskDelay(pdMS_TO_TICKS(100));
                 }
             }
             const esp_err_t closed = uvc_host_stream_close(stream);
             if (closed != ESP_OK) {
+                setState("usb_error");
                 Serial.printf("UVC close: %s\n", esp_err_to_name(closed));
                 vTaskDelete(nullptr);
                 return;
             }
         }
-        if (err != ESP_OK) Serial.printf("UVC stream: %s\n", esp_err_to_name(err));
-        ++misses;
+        if (err != ESP_OK) {
+            setState("waiting_camera");
+            Serial.printf("UVC stream %ux%u: %s\n", config.vs_format.h_res, config.vs_format.v_res, esp_err_to_name(err));
+        } else if (streamLost.load()) {
+            setState("waiting_camera");
+        }
+        formatIndex = (formatIndex + 1) % (sizeof formats / sizeof formats[0]);
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
@@ -149,12 +180,14 @@ void usbTask(void *)
     const usb_host_config_t config{};
     const esp_err_t installed = usb_host_install(&config);
     if (installed != ESP_OK) {
+        setState("usb_error");
         Serial.printf("USB host install: %s\n", esp_err_to_name(installed));
         vTaskDelete(nullptr);
         return;
     }
     if (xTaskCreatePinnedToCore(cameraTask, "aqua-cam", 8192, nullptr, 2, nullptr, 0) != pdPASS) {
         usb_host_uninstall();
+        setState("usb_error");
         Serial.println("UVC camera task could not start");
         vTaskDelete(nullptr);
         return;
@@ -170,18 +203,31 @@ void usbTask(void *)
 
 void cameraBegin()
 {
-    if (!ENABLE_USB_CAMERA || !WIFI_SSID[0] || !DEVICE_KEY[0]) return;
-    if (!String(DEVICE_URL).endsWith("/api/aquaponics/device")) {
-        Serial.println("UVC needs DEVICE_URL ending in /api/aquaponics/device");
+    if (!ENABLE_USB_CAMERA) return;
+    if (!WIFI_SSID[0] || !DEVICE_KEY[0] || !String(DEVICE_URL).endsWith("/api/aquaponics/device")) {
+        setState("config_error");
+        Serial.println("UVC needs Wi-Fi, DEVICE_KEY and DEVICE_URL ending in /api/aquaponics/device");
+        return;
+    }
+    if (!psramFound()) {
+        setState("psram_error");
+        Serial.println("UVC needs PSRAM. Enable PSRAM in Tools and reflash the ESP32-P4.");
         return;
     }
     jpeg = static_cast<uint8_t *>(heap_caps_malloc(FRAME_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     captureLock = xSemaphoreCreateMutex();
     captureReady = xSemaphoreCreateBinary();
+    setState("waiting_camera");
     if (jpeg && captureLock && captureReady &&
         xTaskCreatePinnedToCore(usbTask, "aqua-usb", 4096, nullptr, 6, nullptr, 0) == pdPASS) return;
     if (captureReady) vSemaphoreDelete(captureReady);
     if (captureLock) vSemaphoreDelete(captureLock);
     heap_caps_free(jpeg);
+    setState("usb_error");
     Serial.println("UVC camera disabled: PSRAM or USB task unavailable");
+}
+
+const char *cameraStatus()
+{
+    return state.load();
 }

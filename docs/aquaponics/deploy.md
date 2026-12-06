@@ -48,15 +48,15 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 ## 4. 编译 P4 固件并接入 Wi-Fi
 
 1. 定位 `firmware/AquaRack`，将 `local_settings.sample.h` 复制为同目录的 `local_settings.h`。填目标 **2.4 GHz** Wi-Fi、密码、`DEVICE_KEY`（与 `.env` 相同）和 `DEVICE_URL`。URL 格式为 `http://电脑的局域网IPv4:5176/api/aquaponics/device`。
-2. 安装 Arduino-ESP32 **3.3.5**，选择 ESP32P4 Dev Module 和早期芯片选项（命令行 FQBN 为 `esp32:esp32:esp32p4:ChipVariant=prev3`）。按实际板卡和 USB 接口选择端口。先核对板上丝印和 [改线教程](wiring.md)，使用默认空载配置烧录。
-3. 若已配置 Arduino CLI，可以运行 `arduino-cli compile --fqbn esp32:esp32:esp32p4:ChipVariant=prev3 firmware/AquaRack`。找到实际串口后运行 `arduino-cli upload -p COM实际号 --fqbn esp32:esp32:esp32p4:ChipVariant=prev3 firmware/AquaRack`，或从 Arduino IDE 上传。
+2. 安装 Arduino-ESP32 **3.3.5**，选择 ESP32P4 Dev Module 和早期芯片选项。在工具菜单将 **PSRAM 设为 Enabled**，摄像头的帧缓冲依赖它。摄像头占用 USB OTG 口。若电脑使用 ESP32 的 USB Serial/JTAG 口（Windows 硬件 ID `VID_303A&PID_1001`），将 USB Mode 设为 **Hardware CDC and JTAG**、USB CDC On Boot 设为 **Enabled**，才能在这个口看到程序日志。若接板上 CH343 下载口，则关闭 USB CDC On Boot，让日志走 UART0。
+3. 以 USB Serial/JTAG 为例，在默认空载配置下运行 `arduino-cli compile --fqbn esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc --output-dir build/aquarack firmware/AquaRack`。找到实际串口后，使用 Arduino IDE 上传，或执行 `arduino-cli upload -p COM实际号 --fqbn esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc --input-dir build/aquarack firmware/AquaRack`。使用 CH343 时两条命令的 `CDCOnBoot` 改为 `default`。接线见 [改线教程](wiring.md)。
 4. 保持三路泵负载断开，打开 115200 串口监视器。烧录后网页应在收到样本时显示在线。若一直离线，依次核对设备 URL、密钥、C6 的 ESP-Hosted 从机固件与 SDIO 配置。C6 引脚方案适用接线文档所列板卡。
-5. 完成液位校准、继电器空载试验和独立重力溢流后，再根据 [实体联调说明](wiring.md) 启用负载。网页的「请求已排队」只表明后端收到了点击，实际泵状态以新的主板上报与现场出水为准。
+5. 更新时同时部署新版网页和后端，再配合新版 P4 固件。进入「鱼菜台架」可控制双泵自动循环、单次提升、单次回流、增氧和 WS2812 四色补光。完成液位校准、继电器空载试验和独立重力溢流后，再按 [实体联调说明](wiring.md) 启用泵负载。网页显示「请求已排队」后，用主板上报与现场动作核对。
 
 ## 5. 验收摄像头、识别和 pH
 
 1. USB UVC 摄像头插入 P4 的 USB OTG 口。烧录配置中的 `DEVICE_URL` 决定抓拍上传地址，照片经同一 Wi-Fi 发到 `/api/aquaponics/camera`，设备密钥与遥测共用。每约 10 秒取一张新图回传，串口应看到 `UVC snapshot: ... HTTP 200`。摄像头访问与水泵控制在不同任务运行。
-2. 「鱼菜共养台架」自动更新最新抓拍。网页显示的是后端接收时间。拔掉摄像头后超过 30 秒，最新图退出实时预览；重新接入后检查新画面是否恢复。
+2. 「鱼菜台架」自动更新最新抓拍。网页显示后端接收时间及主板的相机诊断。超过 30 秒未收到新照片时，旧图退出实时预览。串口若出现 `UVC needs PSRAM`，打开 PSRAM 后重烧。若出现 `UVC stream` 或 `no complete MJPEG frame`，核对 USB OTG 口、摄像头供电和 MJPEG 格式。若已有抓拍字节数但 HTTP 返回 403，核对主板与部署电脑的密钥。HTTP 404 核对现用网页服务是否同时部署了新版后端。
 3. 「成熟度管理 → P4 摄像头 → 识别这张照片」沿用平台的识别、标注和档案。P4 照片归属 `AQUA-P4C6`，无需先登记 MQTT 设备。确认识别结果、原图、标注图均可打开。
 4. 当前 pH 固定为 6.80，网页标「模拟值」，串口屏标 `SIMULATED`。它只用于展示。赛后先把 `ENABLE_SIMULATED_PH` 设为 false，页面显示缺测；按新传感器的供电、输出和标定要求完成电路，再在 `aqua_ph.h` 的 `readPh()` 返回实测值及 `Measured` 来源。GPIO 与换算由新模块型号确定。
 

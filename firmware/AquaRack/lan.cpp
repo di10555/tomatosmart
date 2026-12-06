@@ -36,7 +36,7 @@ static void lanLoop(void *)
                     reply.trim();
                     if (reply.length() == 1) {
                         const char action = reply[0];
-                        if (strchr(".ASLRX", action) != nullptr) {
+                        if (strchr(".ASLRXOBNF", action) != nullptr) {
                             if (action != '.') xQueueOverwrite(actions, &action);
                             lastReply.store(millis());
                         }

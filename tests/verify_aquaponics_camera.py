@@ -107,6 +107,43 @@ class AquaponicsCameraTests(unittest.TestCase):
         self.assertEqual(send(ph=7.1, phSource="measured").text, ".")
         self.assertEqual(self.client.get("/api/aquaponics/status").json()["sample"]["phSource"], "measured")
 
+    def test_controls_require_matching_firmware_and_recheck_water_at_delivery(self):
+        key = {"X-Device-Key": BOARD_HEADERS["X-Device-Key"]}
+        self.login()
+        sample = dict(
+            boot=80, upper=60, lower=70, temp0=None, temp1=None, tdsMv=None,
+            valid=True, ready=True, mode=1, pump=0, air=False, fault=0,
+        )
+
+        def report(**values):
+            response = self.client.post("/api/aquaponics/device", json=sample | values, headers=key)
+            response.raise_for_status()
+            return response.text
+
+        def request(action):
+            return self.client.post("/api/aquaponics/control", json={"action": action, "confirmed": True})
+
+        report()
+        self.assertEqual(request("O").status_code, 409)
+        sample.update(protocol=2, upperWet=True, lowerWet=True, led="off", cameraState="psram_error")
+        report()
+        self.assertEqual(request("O").status_code, 202)
+        self.assertEqual(report(lowerWet=False), ".")
+        self.assertEqual(request("O").status_code, 409)
+        report(lowerWet=False, ready=False, valid=False)
+        self.assertEqual(request("N").status_code, 202)
+        self.assertEqual(report(ready=False, valid=False), "N")
+        self.assertEqual(request("A").status_code, 409)
+        report()
+        self.assertEqual(request("A").status_code, 202)
+        self.assertEqual(request("S").status_code, 202)
+        self.assertEqual(report(), "S")
+        self.assertEqual(request("R").status_code, 202)
+        self.assertEqual(report(boot=81), ".")
+        state = self.client.get("/api/aquaponics/status").json()
+        self.assertIn("B", state["allowed_actions"])
+        self.assertEqual(state["sample"]["cameraState"], "psram_error")
+
 
 if __name__ == "__main__":
     unittest.main()

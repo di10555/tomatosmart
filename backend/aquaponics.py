@@ -12,8 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from . import camera_receiver, store
 
-Action = Literal["A", "S", "L", "R", "X"]
-ACTIONS = {"A": "自动循环", "S": "全部停止", "L": "提升一次", "R": "回流一次", "X": "复位故障"}
+Action = Literal["A", "S", "L", "R", "X", "O", "B", "N", "F"]
+ACTIONS = {
+    "A": "双泵自动循环", "S": "全部停泵", "L": "提升一次", "R": "回流一次", "X": "复位故障",
+    "O": "开启增氧", "B": "关闭增氧", "N": "开启四色补光", "F": "关闭补光",
+}
 ONLINE_SECONDS = 5
 COMMAND_SECONDS = 3
 DEVICE_ID = "AQUA-P4C6"
@@ -37,6 +40,14 @@ class Sample(BaseModel):
     tempMapped: bool = False
     ph: float | None = Field(default=None, ge=0, le=14)
     phSource: Literal["unavailable", "simulated", "measured"] = "unavailable"
+    protocol: Literal[1, 2] = 1
+    upperWet: bool | None = None
+    lowerWet: bool | None = None
+    led: Literal["disabled", "off", "segmented", "error"] | None = None
+    cameraState: Literal[
+        "disabled", "config_error", "psram_error", "usb_error", "waiting_camera",
+        "waiting_wifi", "waiting_frame", "upload_error", "uploaded",
+    ] | None = None
 
     @model_validator(mode="after")
     def check_ph_source(self):
@@ -52,6 +63,29 @@ class Command(BaseModel):
 
 class KeepPhoto(BaseModel):
     sha: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def blocked_action(sample: Sample, action: Action) -> str | None:
+    if action == "S":
+        return None
+    if action in ("O", "B", "N", "F") and sample.protocol < 2:
+        return "当前主板固件未支持此指令，请更新固件"
+    if action in ("N", "F"):
+        return None if sample.led in ("off", "segmented", "error") else "主板未启用 WS2812 灯带"
+    if action == "B":
+        return None
+    if not sample.ready or not sample.valid:
+        return "泵负载未解锁或液位无效"
+    if action == "X":
+        if sample.fault in (0, 9):
+            return "当前没有可复位的故障"
+    elif sample.fault:
+        return "请先排除主板故障"
+    if action == "R" and sample.upperWet is False:
+        return "上层液位过低"
+    if action in ("A", "L", "O", "X") and sample.lowerWet is False:
+        return "下层液位过低"
+    return None
 
 
 def device_key():
@@ -126,7 +160,7 @@ def router(actor, teacher, editor, demo, save_photo):
             action = "."
             if (
                 pending and pending[1] > now and latest and latest.boot == sample.boot
-                and (pending[0] not in ("A", "L", "R") or (sample.ready and sample.valid and not sample.fault))
+                and not blocked_action(sample, pending[0])
             ):
                 action = pending[0]
             latest, seen, received_at, pending = sample, now, store.now(), None
@@ -137,13 +171,20 @@ def router(actor, teacher, editor, demo, save_photo):
         with lock:
             now = time.monotonic()
             enabled = bool(device_key())
+            online = enabled and latest is not None and now - seen < ONLINE_SECONDS
+            can_control = enabled and not demo and user["role"] in ("teacher", "admin")
+            queued = pending[0] if pending and pending[1] > now else None
             return {
                 "enabled": enabled,
-                "can_control": enabled and not demo and user["role"] in ("teacher", "admin"),
-                "online": enabled and latest is not None and now - seen < ONLINE_SECONDS,
+                "can_control": can_control,
+                "online": online,
                 "received_at": received_at,
-                "pending": pending[0] if pending and pending[1] > now else None,
+                "pending": queued,
                 "sample": latest,
+                "allowed_actions": [
+                    action for action in ACTIONS
+                    if (not queued or action == "S") and not blocked_action(latest, action)
+                ] if online and can_control else [],
             }
 
     @routes.post("/control", status_code=202)
@@ -158,10 +199,9 @@ def router(actor, teacher, editor, demo, save_photo):
                 raise HTTPException(409, "主板离线")
             if action != "S" and pending and pending[1] > now:
                 raise HTTPException(409, "上一条命令仍在等待主板领取")
-            if action in ("A", "L", "R") and (not latest.ready or not latest.valid or latest.fault):
-                raise HTTPException(409, "负载未解锁、液位无效或主板有故障")
-            if action == "X" and (not latest.ready or not latest.valid):
-                raise HTTPException(409, "负载未解锁或液位无效")
+            blocked = blocked_action(latest, action)
+            if blocked:
+                raise HTTPException(409, blocked)
             pending = (action, now + COMMAND_SECONDS)
         background.add_task(store.log, "鱼菜架请求", f'{user["name"]}请求{ACTIONS[action]}，已排队等待主板领取。')
         return {"queued": True}
