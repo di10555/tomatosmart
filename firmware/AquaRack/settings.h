@@ -15,13 +15,16 @@ constexpr char DEVICE_KEY[] = "";
 constexpr bool ENABLE_LOADS = false;
 constexpr bool LEVELS_CALIBRATED = false;
 constexpr bool ENABLE_LED = true;  // 5 V WS2812, GRB. Both strips boot dark.
-constexpr bool ENABLE_TDS_AO = false;
+#ifndef AQUA_TDS_ENABLED
+#define AQUA_TDS_ENABLED false
+#endif
+constexpr bool ENABLE_TDS_AO = AQUA_TDS_ENABLED;
 constexpr bool ENABLE_USB_CAMERA = true;  // USB OTG Host + MJPEG UVC camera
 constexpr char UPPER_TEMP_ROM[] = "";     // 16 hex digits from the 115200 boot log
 constexpr char LOWER_TEMP_ROM[] = "";
 constexpr bool ENABLE_SIMULATED_PH = true;
 constexpr float SIMULATED_PH = 6.80f;
-constexpr bool RELAY_ACTIVE_LOW = true;
+constexpr bool RELAY_ACTIVE_LOW = false;  // All three relay inputs on this rack are active-high.
 #ifndef AQUA_LIFT_ACTIVE_LOW
 #define AQUA_LIFT_ACTIVE_LOW RELAY_ACTIVE_LOW
 #endif
