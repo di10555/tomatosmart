@@ -7,6 +7,7 @@
 #include "lan.h"
 #include "hmi_display.h"
 #include "esp_random.h"
+#include "esp_system.h"
 #include "driver/gpio.h"
 #include "esp32-hal-rmt.h"
 
@@ -64,12 +65,22 @@ static void applyPumps(AquaPump p)
 }
 
 /* ---------------- 1-Wire ---------------- */
-static inline void owLow()     { pinMode(PIN_ONEWIRE, OUTPUT); digitalWrite(PIN_ONEWIRE, LOW); }
-static inline void owRelease() { pinMode(PIN_ONEWIRE, INPUT); }
-static inline int  owRead()    { return digitalRead(PIN_ONEWIRE); }
+static inline void owLow()     { gpio_set_level((gpio_num_t)PIN_ONEWIRE, 0); }
+static inline void owRelease() { gpio_set_level((gpio_num_t)PIN_ONEWIRE, 1); }
+static inline int owRead()     { return gpio_get_level((gpio_num_t)PIN_ONEWIRE); }
+
+static void initOneWire()
+{
+    owRelease();
+    gpio_config_t io{};
+    io.pin_bit_mask = 1ULL << PIN_ONEWIRE;
+    io.mode = GPIO_MODE_INPUT_OUTPUT_OD;
+    gpio_config(&io);  // The probe modules supply the pull-up to 3.3 V.
+}
 
 static bool owReset()
 {
+    if (owRead() == LOW) return false;
     owLow();
     delayMicroseconds(480);
     owRelease();
@@ -144,10 +155,13 @@ static void scanRoms()
     upperIndex = lowerIndex = -1;
     mappedTemperature = strlen(UPPER_TEMP_ROM) == 16 && strlen(LOWER_TEMP_ROM) == 16 &&
                         strcasecmp(UPPER_TEMP_ROM, LOWER_TEMP_ROM) != 0;
-    pinMode(PIN_ONEWIRE, INPUT);
     for (int i = 0; i < 8; ++i) rom[i] = 0;
 
-    while (romCount < 2 && owSearch(rom, &lastZero, &done)) {
+    for (unsigned attempt = 0; attempt < 8 && romCount < 2 && !done; ++attempt) {
+        noInterrupts();
+        const bool found = owSearch(rom, &lastZero, &done);
+        interrupts();
+        if (!found) break;
         if (rom[0] == 0x28 && aqua_ds_crc8(rom, 7) == rom[7]) {
             for (int i = 0; i < 8; ++i) roms[romCount][i] = rom[i];
             char id[17];
@@ -157,8 +171,8 @@ static void scanRoms()
             if (mappedTemperature && !strcasecmp(LOWER_TEMP_ROM, id)) lowerIndex = romCount;
             romCount++;
         }
-        if (done) break;
     }
+    Serial.printf("DS18B20: GPIO%d %u probe(s), idle=%d\n", PIN_ONEWIRE, romCount, owRead());
     if (!mappedTemperature) {
         upperIndex = 0;
         lowerIndex = 1;
@@ -286,6 +300,7 @@ void setup()
     initRelay(PIN_RELAY_RET);
     initRelay(PIN_RELAY_AIR);
     Serial.begin(115200);
+    Serial.printf("Rack startup: reset_reason=%d\n", (int)esp_reset_reason());
     Serial.printf("Relay OFF levels: lift GPIO%d=%d, return GPIO%d=%d, air GPIO%d=%d\n",
                   PIN_RELAY_LIFT, relayLevel(PIN_RELAY_LIFT, false), PIN_RELAY_RET, relayLevel(PIN_RELAY_RET, false),
                   PIN_RELAY_AIR, relayLevel(PIN_RELAY_AIR, false));
@@ -306,9 +321,12 @@ void setup()
     aqua_level_init(&upState, now);
     aqua_level_init(&dnState, now);
     aqua_init(&control, AquaConfig{150, LIFT_LIMIT_MS, RETURN_LIMIT_MS}, now);
+    initOneWire();
     scanRoms();
     bootId = esp_random();
     initLights();
+    Serial.printf("Rack configuration: loads=%d levels_calibrated=%d tds=%d camera=%d\n",
+                  ENABLE_LOADS, LEVELS_CALIBRATED, ENABLE_TDS_AO, ENABLE_USB_CAMERA);
     lanBegin();
     cameraBegin();
 }
@@ -437,8 +455,9 @@ void loop()
                  lightState, cameraStatus());
         lanSubmit(json);
         Serial.println(json);
-        Serial.printf("AO_UP=%u AO_DOWN=%u DO_UP=%d DO_DOWN=%d\n",
-                      analogRead(PIN_WL_UP_AO), analogRead(PIN_WL_DN_AO), digitalRead(PIN_WL_UP_DO), digitalRead(PIN_WL_DN_DO));
+        Serial.printf("AO_UP=%u AO_DOWN=%u DO_UP=%d DO_DOWN=%d uptime_ms=%lu reset_reason=%d\n",
+                      analogRead(PIN_WL_UP_AO), analogRead(PIN_WL_DN_AO), digitalRead(PIN_WL_UP_DO),
+                      digitalRead(PIN_WL_DN_DO), (unsigned long)now, (int)esp_reset_reason());
     }
     hmiUpdate();
     delay(40);

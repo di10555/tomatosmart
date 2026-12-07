@@ -17,6 +17,17 @@
 
 static const char *TAG = "uvc-isoc";
 
+// Rack diagnostics sampled on capture timeout, with no logging in the USB callback.
+static unsigned transfer_count, payload_count, usb_error_count, header_error_count;
+
+void aqua_uvc_isoc_stats(unsigned stats[4])
+{
+    stats[0] = __atomic_exchange_n(&transfer_count, 0, __ATOMIC_RELAXED);
+    stats[1] = __atomic_exchange_n(&payload_count, 0, __ATOMIC_RELAXED);
+    stats[2] = __atomic_exchange_n(&usb_error_count, 0, __ATOMIC_RELAXED);
+    stats[3] = __atomic_exchange_n(&header_error_count, 0, __ATOMIC_RELAXED);
+}
+
 /**
  * @brief Callback function for handling Isochronous USB transfers from a UVC camera.
  *
@@ -53,6 +64,7 @@ void isoc_transfer_callback(usb_transfer_t *transfer)
     if (!UVC_ATOMIC_LOAD(uvc_stream->dynamic.streaming)) {
         return; // If the streaming was turned off, we don't have to do anything
     }
+    __atomic_fetch_add(&transfer_count, 1, __ATOMIC_RELAXED);
 
     const uint8_t *payload = transfer->data_buffer;
     for (int i = 0; i < transfer->num_isoc_packets; i++) {
@@ -69,6 +81,7 @@ void isoc_transfer_callback(usb_transfer_t *transfer)
         case USB_TRANSFER_STATUS_ERROR:
         case USB_TRANSFER_STATUS_OVERFLOW:
         case USB_TRANSFER_STATUS_STALL:
+            __atomic_fetch_add(&usb_error_count, 1, __ATOMIC_RELAXED);
             ESP_LOGW(TAG, "usb err %d", isoc_desc->status);
             uvc_stream->single_thread.skip_current_frame = true;
             goto next_isoc_packet; // Data corrupted
@@ -85,6 +98,7 @@ void isoc_transfer_callback(usb_transfer_t *transfer)
         if (!uvc_frame_payload_header_validate(payload_header, isoc_desc->actual_num_bytes)) {
             ESP_LOGD(TAG, "invalid UVC payload header, %02x, %02x, len:%d", payload[0], payload[1], isoc_desc->actual_num_bytes);
             if (isoc_desc->actual_num_bytes != 0) {
+                __atomic_fetch_add(&header_error_count, 1, __ATOMIC_RELAXED);
                 // Only skip the frame if we received some data (otherwise it's just an empty packet, which is not an issue by itself)
                 uvc_stream->single_thread.skip_current_frame = true;
             }
@@ -100,6 +114,7 @@ void isoc_transfer_callback(usb_transfer_t *transfer)
             ESP_LOGD(TAG, "zero-length packet, skipping");
             goto next_isoc_packet;
         }
+        __atomic_fetch_add(&payload_count, 1, __ATOMIC_RELAXED);
 
 #ifdef CONFIG_UVC_CHECK_PAYLOAD_HEADER_ERR
         // Check for error flag

@@ -8,6 +8,8 @@
 #include "esp_heap_caps.h"
 #include "freertos/semphr.h"
 
+extern "C" void aqua_uvc_isoc_stats(unsigned stats[4]);
+
 namespace {
 
 constexpr size_t FRAME_BYTES = 256 * 1024;
@@ -20,11 +22,14 @@ size_t jpegSize;
 bool captureRequested;
 std::atomic<bool> streamLost{false};
 std::atomic<const char *> state{"disabled"};
+std::atomic<unsigned> streamFrames{0};
+std::atomic<unsigned> frameOverflows{0};
 
 void setState(const char *next) { state.store(next); }
 
 bool onFrame(const uvc_host_frame_t *frame, void *)
 {
+    streamFrames.fetch_add(1);
     if (xSemaphoreTake(captureLock, 0) != pdTRUE) return true;
     const size_t size = frame->data_len;
     if (captureRequested && size >= 4 && size <= FRAME_BYTES &&
@@ -47,8 +52,18 @@ bool onFrame(const uvc_host_frame_t *frame, void *)
 
 void onStreamEvent(const uvc_host_stream_event_data_t *event, void *)
 {
+    if (event->type == UVC_HOST_FRAME_BUFFER_OVERFLOW) frameOverflows.fetch_add(1);
     if (event->type == UVC_HOST_DEVICE_DISCONNECTED || event->type == UVC_HOST_TRANSFER_ERROR) {
         streamLost.store(true);
+    }
+}
+
+void onUsbCameraEvent(const uvc_host_driver_event_data_t *event, void *)
+{
+    if (event->type == UVC_HOST_DRIVER_EVENT_DEVICE_CONNECTED) {
+        const auto &camera = event->device_connected;
+        Serial.printf("UVC device connected: address=%u function=%u frame profiles=%u\n",
+                      camera.dev_addr, camera.uvc_stream_index, (unsigned)camera.frame_info_num);
     }
 }
 
@@ -95,7 +110,7 @@ void cameraTask(void *)
     url.remove(url.length() - strlen("/device"));
     url += "/camera";
 
-    const uvc_host_driver_config_t driver = {4096, 5, 0, true, nullptr, nullptr};
+    const uvc_host_driver_config_t driver = {4096, 5, 0, true, onUsbCameraEvent, nullptr};
     const esp_err_t installed = uvc_host_install(&driver);
     if (installed != ESP_OK) {
         setState("usb_error");
@@ -105,6 +120,8 @@ void cameraTask(void *)
     }
 
     const uvc_host_stream_format_t formats[] = {
+        {640, 480, 15, UVC_VS_FORMAT_MJPEG},
+        {640, 360, 15, UVC_VS_FORMAT_MJPEG},
         {640, 480, 0, UVC_VS_FORMAT_MJPEG},
         {320, 240, 0, UVC_VS_FORMAT_MJPEG},
         {640, 360, 0, UVC_VS_FORMAT_MJPEG},
@@ -121,9 +138,12 @@ void cameraTask(void *)
         config.advanced.frame_size = FRAME_BYTES;
         config.advanced.frame_heap_caps = MALLOC_CAP_SPIRAM;
         config.advanced.number_of_urbs = 3;
+        config.advanced.urb_size = 10 * 1024;
 
         uvc_host_stream_hdl_t stream = nullptr;
         streamLost.store(false);
+        streamFrames.store(0);
+        frameOverflows.store(0);
         esp_err_t err = uvc_host_stream_open(&config, pdMS_TO_TICKS(3000), &stream);
         if (err == ESP_OK) {
             err = uvc_host_stream_start(stream);
@@ -149,7 +169,10 @@ void cameraTask(void *)
                         } else {
                             setState("waiting_frame");
                             interval = CAPTURE_RETRY_MS;
-                            Serial.println("UVC snapshot: no complete MJPEG frame in capture window");
+                            unsigned stats[4];
+                            aqua_uvc_isoc_stats(stats);
+                            Serial.printf("UVC snapshot: no complete MJPEG frame (frames=%u, overflows=%u, isoc=%u, data=%u, usb_errors=%u, header_errors=%u)\n",
+                                          streamFrames.load(), frameOverflows.load(), stats[0], stats[1], stats[2], stats[3]);
                             if (++missedFrames >= 2) break;
                         }
                     }
