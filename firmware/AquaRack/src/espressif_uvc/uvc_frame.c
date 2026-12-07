@@ -155,7 +155,7 @@ void uvc_frame_format_update(uvc_stream_t *uvc_stream, const uvc_host_stream_for
     uvc_host_frame_return(uvc_stream, this_frame);
 }
 
-bool uvc_frame_payload_header_validate(const uvc_payload_header_t *hdr, size_t packet_len)
+bool uvc_frame_payload_header_validate(const uvc_payload_header_t *hdr, size_t packet_len, bool allow_missing_eoh)
 {
     // Need at least base header struct (bHeaderLength + bmHeaderInfo)
     if (packet_len < sizeof(uvc_payload_header_t)) {
@@ -175,7 +175,7 @@ bool uvc_frame_payload_header_validate(const uvc_payload_header_t *hdr, size_t p
 
 #if CONFIG_UVC_CHECK_PAYLOAD_HEADER_EOH
     // UVC spec: End of Header (EOH) bit must be set
-    if (!hdr->bmHeaderInfo.end_of_header) {
+    if (!allow_missing_eoh && !hdr->bmHeaderInfo.end_of_header) {
         ESP_LOGW(TAG, "EOH bit not set");
         return false;
     }

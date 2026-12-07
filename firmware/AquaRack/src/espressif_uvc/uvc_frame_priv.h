@@ -102,7 +102,7 @@ void uvc_frame_format_update(uvc_stream_t *uvc_stream, const uvc_host_stream_for
  *     - true:  Header is valid
  *     - false: Header is invalid
  */
-bool uvc_frame_payload_header_validate(const uvc_payload_header_t *hdr, size_t packet_len);
+bool uvc_frame_payload_header_validate(const uvc_payload_header_t *hdr, size_t packet_len, bool allow_missing_eoh);
 
 #ifdef __cplusplus
 }

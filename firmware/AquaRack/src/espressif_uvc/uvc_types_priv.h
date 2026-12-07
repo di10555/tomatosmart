@@ -38,6 +38,7 @@ struct uvc_host_stream_s {
         void *cb_arg;                         // Common argument for user's callbacks
         QueueHandle_t empty_fb_queue;         // Queue of empty framebuffers
         bool user_provided_fb;                // Flag indicating if frame buffers are user-provided
+        bool allow_missing_isoc_eoh;         // Compatibility for cameras omitting the isochronous EOH bit
 
         // Constant USB descriptor values
         uint16_t bcdUVC;                      // Version of UVC specs this device implements

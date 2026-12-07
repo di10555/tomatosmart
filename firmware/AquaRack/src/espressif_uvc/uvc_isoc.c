@@ -19,13 +19,16 @@ static const char *TAG = "uvc-isoc";
 
 // Rack diagnostics sampled on capture timeout, with no logging in the USB callback.
 static unsigned transfer_count, payload_count, usb_error_count, header_error_count;
+static unsigned bad_header_sample, possible_missing_eoh_count;
 
-void aqua_uvc_isoc_stats(unsigned stats[4])
+void aqua_uvc_isoc_stats(unsigned stats[6])
 {
     stats[0] = __atomic_exchange_n(&transfer_count, 0, __ATOMIC_RELAXED);
     stats[1] = __atomic_exchange_n(&payload_count, 0, __ATOMIC_RELAXED);
     stats[2] = __atomic_exchange_n(&usb_error_count, 0, __ATOMIC_RELAXED);
     stats[3] = __atomic_exchange_n(&header_error_count, 0, __ATOMIC_RELAXED);
+    stats[4] = __atomic_exchange_n(&possible_missing_eoh_count, 0, __ATOMIC_RELAXED);
+    stats[5] = __atomic_exchange_n(&bad_header_sample, 0, __ATOMIC_RELAXED);
 }
 
 /**
@@ -95,10 +98,24 @@ void isoc_transfer_callback(usb_transfer_t *transfer)
 
         // Check for start of new frame
         const uvc_payload_header_t *payload_header = (const uvc_payload_header_t *)payload;
-        if (!uvc_frame_payload_header_validate(payload_header, isoc_desc->actual_num_bytes)) {
+        if (!uvc_frame_payload_header_validate(payload_header, isoc_desc->actual_num_bytes,
+                                               uvc_stream->constant.allow_missing_isoc_eoh)) {
             ESP_LOGD(TAG, "invalid UVC payload header, %02x, %02x, len:%d", payload[0], payload[1], isoc_desc->actual_num_bytes);
             if (isoc_desc->actual_num_bytes != 0) {
                 __atomic_fetch_add(&header_error_count, 1, __ATOMIC_RELAXED);
+                if (isoc_desc->actual_num_bytes >= 2) {
+                    const unsigned flags = payload[1];
+                    const unsigned header_len = payload[0];
+                    const unsigned min_len = 2 + ((flags & 4) ? 4 : 0) + ((flags & 8) ? 6 : 0);
+                    if (!(flags & 128) && header_len >= min_len && header_len <= 12 &&
+                            header_len <= isoc_desc->actual_num_bytes) {
+                        __atomic_fetch_add(&possible_missing_eoh_count, 1, __ATOMIC_RELAXED);
+                    }
+                    const unsigned sample = ((unsigned)isoc_desc->actual_num_bytes << 16) | (header_len << 8) | flags;
+                    unsigned empty = 0;
+                    __atomic_compare_exchange_n(&bad_header_sample, &empty, sample, false,
+                                                __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+                }
                 // Only skip the frame if we received some data (otherwise it's just an empty packet, which is not an issue by itself)
                 uvc_stream->single_thread.skip_current_frame = true;
             }
@@ -155,7 +172,7 @@ void isoc_transfer_callback(usb_transfer_t *transfer)
 
             // Check mjpeg frame start
             if (uvc_stream->dynamic.vs_format.format == UVC_VS_FORMAT_MJPEG &&
-                    (payload_data[0] != JPEG_MARKER || payload_data[1] != JPEG_SOI)) {
+                    (payload_data_len < 2 || payload_data[0] != JPEG_MARKER || payload_data[1] != JPEG_SOI)) {
                 // We received frame with invalid frame, skip this frame
                 uvc_stream->single_thread.skip_current_frame = true;
                 ESP_LOGW(TAG, "invalid MJPEG SOI");

@@ -8,7 +8,7 @@
 #include "esp_heap_caps.h"
 #include "freertos/semphr.h"
 
-extern "C" void aqua_uvc_isoc_stats(unsigned stats[4]);
+extern "C" void aqua_uvc_isoc_stats(unsigned stats[6]);
 
 namespace {
 
@@ -139,6 +139,7 @@ void cameraTask(void *)
         config.advanced.frame_heap_caps = MALLOC_CAP_SPIRAM;
         config.advanced.number_of_urbs = 3;
         config.advanced.urb_size = 10 * 1024;
+        config.advanced.allow_missing_isoc_eoh = true;
 
         uvc_host_stream_hdl_t stream = nullptr;
         streamLost.store(false);
@@ -148,7 +149,9 @@ void cameraTask(void *)
         if (err == ESP_OK) {
             err = uvc_host_stream_start(stream);
             if (err == ESP_OK) {
-                Serial.printf("UVC MJPEG %ux%u online\n", config.vs_format.h_res, config.vs_format.v_res);
+                auto actual = config.vs_format;
+                uvc_host_stream_format_get(stream, &actual);
+                Serial.printf("UVC MJPEG %ux%u @ %.2f FPS online\n", actual.h_res, actual.v_res, actual.fps);
                 unsigned missedFrames = 0;
                 uint32_t lastAttempt = millis() - CAPTURE_INTERVAL_MS;
                 uint32_t interval = CAPTURE_RETRY_MS;
@@ -169,10 +172,14 @@ void cameraTask(void *)
                         } else {
                             setState("waiting_frame");
                             interval = CAPTURE_RETRY_MS;
-                            unsigned stats[4];
+                            unsigned stats[6];
                             aqua_uvc_isoc_stats(stats);
                             Serial.printf("UVC snapshot: no complete MJPEG frame (frames=%u, overflows=%u, isoc=%u, data=%u, usb_errors=%u, header_errors=%u)\n",
                                           streamFrames.load(), frameOverflows.load(), stats[0], stats[1], stats[2], stats[3]);
+                            if (stats[3]) {
+                                Serial.printf("UVC rejected header: len=%u flags=%02x bytes=%u missing_eoh=%u\n",
+                                              (stats[5] >> 8) & 255, stats[5] & 255, stats[5] >> 16, stats[4]);
+                            }
                             if (++missedFrames >= 2) break;
                         }
                     }

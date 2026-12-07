@@ -975,6 +975,7 @@ esp_err_t uvc_host_stream_open(const uvc_host_stream_config_t *stream_config, in
     // Save info
     uvc_format_save(uvc_stream, &real_format, vs_result.dwMaxVideoFrameSize, vs_result.dwMaxPayloadTransferSize);
     uvc_stream->constant.stream_cb = stream_config->event_cb;
+    uvc_stream->constant.allow_missing_isoc_eoh = stream_config->advanced.allow_missing_isoc_eoh;
     uvc_stream->constant.frame_cb = stream_config->frame_cb;
     uvc_stream->constant.cb_arg = stream_config->user_ctx;
 

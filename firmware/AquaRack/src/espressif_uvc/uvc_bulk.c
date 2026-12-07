@@ -90,7 +90,7 @@ label_sof:
         payload_data = payload;
         payload_data_len = payload_len;
         const uvc_payload_header_t *payload_header = (const uvc_payload_header_t *)payload;
-        if (!uvc_frame_payload_header_validate(payload_header, payload_len)) {
+        if (!uvc_frame_payload_header_validate(payload_header, payload_len, false)) {
             ESP_LOGW(TAG, "invalid UVC payload header, %02x, %02x, len:%zu",
                      payload_len > 0 ? payload[0] : 0, payload_len > 1 ? payload[1] : 0, payload_len);
             uvc_stream->single_thread.skip_current_frame = true;
@@ -166,7 +166,7 @@ skip_sof:
         // EOF means that the previous payload ended, not necessarily that the
         // video frame ended. Inspect the next payload header for EOF or FID.
         const uvc_payload_header_t *payload_header = (const uvc_payload_header_t *)payload;
-        if (!uvc_frame_payload_header_validate(payload_header, payload_len)) {
+        if (!uvc_frame_payload_header_validate(payload_header, payload_len, false)) {
             ESP_LOGD(TAG, "invalid UVC payload header in EOF, %02x, %02x, len:%zu",
                      payload_len > 0 ? payload[0] : 0, payload_len > 1 ? payload[1] : 0, payload_len);
             uvc_stream->single_thread.skip_current_frame = true;

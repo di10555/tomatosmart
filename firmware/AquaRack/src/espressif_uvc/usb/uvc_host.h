@@ -214,6 +214,7 @@ typedef struct {
         int number_of_urbs;          /*!< Number of URBs used by this stream. Triple buffering is recommended. */
         size_t urb_size;             /*!< Size in bytes of one URB. Larger values trade memory for fewer interrupts. Set to 0 to use the default size, which is 4x MPS */
         uint8_t **user_frame_buffers; /*!< Optional user-provided frame buffers. NULL lets the driver allocate them. */
+        bool allow_missing_isoc_eoh; /*!< Accept isochronous payloads with a valid header length but no EOH bit. */
     } advanced;                       /*!< Advanced buffering and transfer settings. */
 } uvc_host_stream_config_t;
 
