@@ -22,6 +22,7 @@ uint8_t *jpeg;
 size_t jpegSize;
 bool captureRequested;
 std::atomic<bool> streamLost{false};
+std::atomic<bool> usbRescanRequested{false};
 std::atomic<const char *> state{"disabled"};
 std::atomic<unsigned> streamFrames{0};
 std::atomic<unsigned> frameOverflows{0};
@@ -130,11 +131,13 @@ void cameraTask(void *)
         {1280, 720, 0, UVC_VS_FORMAT_MJPEG},
     };
     unsigned formatIndex = 0;
+    unsigned missingStreams = 0;
     for (;;) {
         usb_host_lib_info_t host{};
         if (usb_host_lib_info(&host) == ESP_OK && host.num_devices == 0) {
             setState("waiting_camera");
             formatIndex = 0;
+            missingStreams = 0;
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
@@ -155,6 +158,7 @@ void cameraTask(void *)
         frameOverflows.store(0);
         esp_err_t err = uvc_host_stream_open(&config, pdMS_TO_TICKS(3000), &stream);
         if (err == ESP_OK) {
+            missingStreams = 0;
             err = uvc_host_stream_start(stream);
             if (err == ESP_OK) {
                 auto actual = config.vs_format;
@@ -205,6 +209,13 @@ void cameraTask(void *)
         if (err != ESP_OK) {
             setState("waiting_camera");
             Serial.printf("UVC stream %ux%u: %s\n", config.vs_format.h_res, config.vs_format.v_res, esp_err_to_name(err));
+            if (err != ESP_ERR_NOT_FOUND) missingStreams = 0;
+            else if (++missingStreams >= sizeof formats / sizeof formats[0]) {
+                // An address can remain visible to the host after all UVC profiles have disappeared.
+                missingStreams = 0;
+                usbRescanRequested.store(true);
+                usb_host_lib_unblock();
+            }
         } else if (streamLost.load()) {
             setState("waiting_camera");
         }
@@ -243,10 +254,18 @@ void usbTask(void *)
         if (usb_host_lib_info(&host) != ESP_OK) continue;
         const uint32_t now = millis();
         if (host.num_devices != 0) lastDeviceOrScan = now;
-        else if (now - lastDeviceOrScan >= USB_RESCAN_MS) {
+        const bool rescanRequested = usbRescanRequested.exchange(false);
+        if (rescanRequested || now - lastDeviceOrScan >= USB_RESCAN_MS) {
             lastDeviceOrScan = now;
             const esp_err_t stopped = usb_host_lib_set_root_port_power(false);
-            if (stopped == ESP_OK) vTaskDelay(pdMS_TO_TICKS(120));
+            if (stopped == ESP_OK) {
+                const uint32_t stoppedAt = millis();
+                while (millis() - stoppedAt < 250) {
+                    uint32_t offlineEvents = 0;
+                    usb_host_lib_handle_events(pdMS_TO_TICKS(50), &offlineEvents);
+                    if (offlineEvents & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) usb_host_device_free_all();
+                }
+            }
             const esp_err_t rescanned = usb_host_lib_set_root_port_power(true);
             Serial.printf("USB OTG rescan: port off=%s, port on=%s\n",
                           esp_err_to_name(stopped), esp_err_to_name(rescanned));

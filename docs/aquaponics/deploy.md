@@ -62,7 +62,7 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 ## 5. 验收摄像头、识别和 pH
 
 1. USB UVC 摄像头插入 P4 的 USB OTG 口。烧录配置中的 `DEVICE_URL` 决定抓拍上传地址，照片经同一 Wi-Fi 发到 `/api/aquaponics/camera`，设备密钥与遥测共用。每约 10 秒取一张新图回传，串口应看到 `UVC snapshot: ... HTTP 200`。摄像头访问与水泵控制在不同任务运行。
-2. 「鱼菜台架」自动更新最新抓拍。网页显示后端接收时间及主板的相机诊断。超过 30 秒未收到新照片时，旧图退出实时预览。P4 持续 15 秒未识别到 USB 设备时会重新探测 OTG 端口。串口若出现 `UVC needs PSRAM`，打开 PSRAM 后重烧。若出现 `UVC stream` 或 `no complete MJPEG frame`，核对 USB OTG 口、摄像头供电和 MJPEG 格式。若已有抓拍字节数但 HTTP 返回 403，核对主板与部署电脑的密钥。HTTP 404 核对现用网页服务是否同时部署了新版后端。
+2. 「鱼菜台架」自动更新最新抓拍。网页显示后端接收时间及主板的相机诊断。超过 30 秒未收到新照片时，旧图退出实时预览。P4 持续 15 秒未识别到 USB 设备，或整轮 MJPEG 格式均未找到视频流时，会重新探测 OTG 端口。串口若出现 `UVC needs PSRAM`，打开 PSRAM 后重烧。若出现 `UVC stream` 或 `no complete MJPEG frame`，核对 USB OTG 口、摄像头供电和 MJPEG 格式。若已有抓拍字节数但 HTTP 返回 403，核对主板与部署电脑的密钥。HTTP 404 核对现用网页服务是否同时部署了新版后端。
 3. 「成熟度管理 → P4 摄像头 → 识别这张照片」沿用平台的识别、标注和档案。P4 照片归属 `AQUA-P4C6`，无需先登记 MQTT 设备。确认识别结果、原图、标注图均可打开。
 4. 当前 pH 固定为 6.80，网页标「模拟值」，串口屏标 `SIMULATED`。它只用于展示。赛后先把 `ENABLE_SIMULATED_PH` 设为 false，页面显示缺测；按新传感器的供电、输出和标定要求完成电路，再在 `aqua_ph.h` 的 `readPh()` 返回实测值及 `Measured` 来源。GPIO 与换算由新模块型号确定。
 

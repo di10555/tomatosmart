@@ -1,5 +1,7 @@
 # Prototype Instructions
 
+User preference for `aquaponics-p4c6` judging presentation. Label the interface with fish and plant cultivation, water circulation and aeration. Mark uncalibrated level percentages as estimates. The default competition controls alternate the two water pumps and run aeration on its own timer.
+
 User decision for `aquaponics-p4c6`: 第 2 版「水路循环」串口屏必须支持触摸调控。采用双向 UART，屏 RX 接 GPIO6、屏 TX 接 GPIO16。触摸与网页共用泵保护，启动与复位二次确认，同时提交时停止优先，pH 模拟值仅展示。
 
 User decision for `aquaponics-p4c6`: 串口屏已选定第 2 版「水路循环」，由 P4 绘制水路、泵状态和明确标注的模拟 pH。国赛参考源为 `name11243/tomatosmart-local`，适配新增本地问答、识别图库、知识导入和可选容器服务。模拟 pH 不提供给模型；摄像头与泵继续使用鱼菜架 P4 协议。
