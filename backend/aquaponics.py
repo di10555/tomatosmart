@@ -1,12 +1,19 @@
 """Wi-Fi transport for the P4/C6 rack inside the existing FastAPI service."""
 
+import csv
+import io
+import json
+import logging
 import os
 import secrets
+import sqlite3
 import time
+from collections import deque
+from dataclasses import dataclass
 from threading import Lock
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -21,6 +28,10 @@ ONLINE_SECONDS = 5
 COMMAND_SECONDS = 3
 DEVICE_ID = "AQUA-P4C6"
 TIMED_CIRCULATION_MODE = 5
+HISTORY_STEP = 30
+HISTORY_RETENTION = 7 * 86400
+HISTORY_WINDOWS = {"1h": 3600, "6h": 21600, "24h": 86400}
+logger = logging.getLogger(__name__)
 
 
 class Sample(BaseModel):
@@ -64,6 +75,40 @@ class Command(BaseModel):
 
 class KeepPhoto(BaseModel):
     sha: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@dataclass
+class Pending:
+    action: Action
+    deadline: float
+    event: dict
+
+
+def record_history(slot: int, stamp: str, sample: Sample):
+    estimated = sample.mode == TIMED_CIRCULATION_MODE
+    has_level = estimated or sample.valid
+    row = {
+        "ts": stamp, "boot": sample.boot,
+        "upperLevel": sample.upper if has_level else None,
+        "lowerLevel": sample.lower if has_level else None,
+        "levelSource": "estimated" if estimated else "measured" if has_level else "unavailable",
+        "temp0": sample.temp0, "temp1": sample.temp1, "tempMapped": sample.tempMapped,
+        "tdsMv": sample.tdsMv, "ph": sample.ph if sample.phSource == "measured" else None,
+    }
+    try:
+        with store.db() as conn:
+            conn.execute("INSERT OR IGNORE INTO rack_history VALUES (?, ?)", (slot, json.dumps(row)))
+            conn.execute("DELETE FROM rack_history WHERE slot < ?", (slot - HISTORY_RETENTION,))
+    except sqlite3.Error:
+        logger.exception("Could not archive aquaponics telemetry")
+
+
+def history_rows(window: str):
+    end = int(time.time())
+    start = end - HISTORY_WINDOWS[window]
+    with store.db() as conn:
+        rows = conn.execute("SELECT data FROM rack_history WHERE slot BETWEEN ? AND ? ORDER BY slot", (start, end)).fetchall()
+    return {"from": start, "to": end, "step_seconds": HISTORY_STEP, "samples": [json.loads(row["data"]) for row in rows]}
 
 
 def blocked_action(sample: Sample, action: Action) -> str | None:
@@ -112,7 +157,20 @@ def router(actor, teacher, editor, demo, save_photo):
     latest: Sample | None = None
     seen = 0.0
     received_at = None
-    pending: tuple[Action, float] | None = None
+    pending: Pending | None = None
+    events = deque(maxlen=60)
+    last_slot: int | None = None
+
+    def close_pending(state: str, detail: str | None = None):
+        nonlocal pending
+        if pending is None:
+            return
+        pending.event.update(state=state, detail=detail, updated_at=store.now())
+        pending = None
+
+    def expire_pending(now: float):
+        if pending and pending.deadline <= now:
+            close_pending("expired", "主板未在有效期内领取")
 
     def environment():
         with lock:
@@ -160,28 +218,62 @@ def router(actor, teacher, editor, demo, save_photo):
             raise HTTPException(409, "照片已更新，请重新选取最新画面")
         return save_photo(row["image"], DEVICE_ID, "", user["role"], "p4-camera.jpg", "p4_camera")
 
+    @routes.post("/photos")
+    async def upload_for_recognition(file: UploadFile = File(...), user=Depends(editor)):
+        return save_photo(await file.read(12 * 1024 * 1024 + 1), DEVICE_ID, "", user["role"], file.filename, "upload")
+
+    @routes.get("/history")
+    def history(window: Literal["1h", "6h", "24h"] = "1h", user=Depends(actor)):
+        return history_rows(window)
+
+    @routes.get("/history.csv")
+    def history_csv(window: Literal["1h", "6h", "24h"] = "1h", user=Depends(actor)):
+        buffer = io.StringIO()
+        columns = ("ts", "boot", "upperLevel", "lowerLevel", "levelSource", "temp0", "temp1", "tempMapped", "tdsMv", "ph")
+        writer = csv.DictWriter(buffer, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(history_rows(window)["samples"])
+        return Response("\ufeff" + buffer.getvalue(), media_type="text/csv", headers={
+            "Content-Disposition": f'attachment; filename="aquaponics-{window}.csv"', "Cache-Control": "no-store",
+        })
+
+    @routes.get("/activity")
+    def activity(user=Depends(actor)):
+        with lock:
+            expire_pending(time.monotonic())
+            return [dict(event) for event in events] if user["role"] in ("teacher", "admin") else []
+
     @routes.post("/device", response_class=PlainTextResponse, dependencies=[Depends(authenticate_device)])
-    def report(sample: Sample):
-        nonlocal latest, seen, received_at, pending
+    def report(sample: Sample, background: BackgroundTasks):
+        nonlocal latest, seen, received_at, last_slot
         with lock:
             now = time.monotonic()
+            expire_pending(now)
             action = "."
-            if (
-                pending and pending[1] > now and latest and latest.boot == sample.boot
-                and not blocked_action(sample, pending[0])
-            ):
-                action = pending[0]
-            latest, seen, received_at, pending = sample, now, store.now(), None
+            if pending:
+                reason = "主板已重启" if not latest or latest.boot != sample.boot else blocked_action(sample, pending.action)
+                if reason:
+                    close_pending("blocked", reason)
+                else:
+                    action = pending.action
+                    close_pending("dispatched")
+            latest, seen, received_at = sample, now, store.now()
+            slot = int(time.time()) // HISTORY_STEP * HISTORY_STEP
+            if slot != last_slot:
+                last_slot = slot
+                background.add_task(record_history, slot, received_at, sample)
         return PlainTextResponse(action, headers={"Cache-Control": "no-store"})
 
     @routes.get("/status")
     def status(user=Depends(actor)):
         with lock:
             now = time.monotonic()
+            expire_pending(now)
             enabled = bool(device_key())
             online = enabled and latest is not None and now - seen < ONLINE_SECONDS
             can_control = enabled and not demo and user["role"] in ("teacher", "admin")
-            queued = pending[0] if pending and pending[1] > now else None
+            queued = pending.action if pending else None
+            reasons = {action: blocked_action(latest, action) for action in ACTIONS} if online and can_control else {}
             return {
                 "enabled": enabled,
                 "can_control": can_control,
@@ -189,10 +281,10 @@ def router(actor, teacher, editor, demo, save_photo):
                 "received_at": received_at,
                 "pending": queued,
                 "sample": latest,
+                "action_reasons": {action: reason for action, reason in reasons.items() if reason},
                 "allowed_actions": [
-                    action for action in ACTIONS
-                    if (not queued or action == "S") and not blocked_action(latest, action)
-                ] if online and can_control else [],
+                    action for action, reason in reasons.items() if not reason and (not queued or action == "S")
+                ],
             }
 
     @routes.post("/control", status_code=202)
@@ -203,14 +295,18 @@ def router(actor, teacher, editor, demo, save_photo):
         action = command.action
         with lock:
             now = time.monotonic()
+            expire_pending(now)
             if latest is None or now - seen >= ONLINE_SECONDS:
                 raise HTTPException(409, "主板离线")
-            if action != "S" and pending and pending[1] > now:
+            if action != "S" and pending:
                 raise HTTPException(409, "上一条命令仍在等待主板领取")
             blocked = blocked_action(latest, action)
             if blocked:
                 raise HTTPException(409, blocked)
-            pending = (action, now + COMMAND_SECONDS)
+            close_pending("superseded", "已由停止指令替换")
+            event = {"id": store.uid(), "action": action, "state": "queued", "at": store.now(), "detail": None}
+            events.appendleft(event)
+            pending = Pending(action, now + COMMAND_SECONDS, event)
         background.add_task(store.log, "鱼菜架请求", f'{user["name"]}请求{ACTIONS[action]}，已排队等待主板领取。')
         return {"queued": True}
 

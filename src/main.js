@@ -1,5 +1,5 @@
 import {createApp} from 'vue';
-import App from './App.vue';
+import RackApp from './rack/RackApp.vue';
 import 'remixicon/fonts/remixicon.css';
-import './styles.css';
-createApp(App).mount('#app');
+import './rack/workbench.css';
+createApp(RackApp).mount('#app');

@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -18,7 +21,7 @@ os.environ.update(
     HYDRO_AQUA_DEVICE_KEY="onlyforlocalcameraqa000000",
 )
 
-from backend import main, store
+from backend import aquaponics, main, store
 
 
 CAMERA = "/api/aquaponics/camera"
@@ -85,6 +88,50 @@ class AquaponicsCameraTests(unittest.TestCase):
             self.assertEqual(record["detections"], [])
             self.assertEqual(self.client.get(record["annotated"]).status_code, 200)
 
+    def test_file_upload_scopes_photos_to_the_rack(self):
+        files = {"file": ("plants.jpg", jpeg("green"), "image/jpeg")}
+        self.login("parent")
+        self.assertEqual(self.client.post("/api/aquaponics/photos", files=files).status_code, 403)
+        self.login()
+        photo = self.client.post("/api/aquaponics/photos", files=files)
+        photo.raise_for_status()
+        self.assertEqual(photo.json()["device"], "AQUA-P4C6")
+        self.assertEqual(photo.json()["capture_source"], "upload")
+        self.assertEqual(self.client.get(photo.json()["url"]).status_code, 200)
+
+    def test_history_records_sources_and_excludes_simulated_ph(self):
+        root = "/api/aquaponics/history"
+        self.assertEqual(self.client.get(root).status_code, 401)
+        self.login("parent")
+        fake_time = int(time.time()) - 240
+        sample = dict(
+            boot=706, protocol=2, upper=60.0, lower=70.0, temp0=23.1, temp1=24.2,
+            tempMapped=True, tdsMv=1280.0, valid=False, ready=True, mode=5, pump=0,
+            air=False, fault=0, ph=6.8, phSource="simulated",
+        )
+        clock = SimpleNamespace(time=lambda: fake_time, monotonic=time.monotonic)
+        headers = {"X-Device-Key": BOARD_HEADERS["X-Device-Key"]}
+        with patch.object(aquaponics, "time", clock):
+            self.client.post("/api/aquaponics/device", json=sample, headers=headers).raise_for_status()
+            self.client.post("/api/aquaponics/device", json=sample, headers=headers).raise_for_status()
+            fake_time += 30
+            actual = sample | dict(valid=True, mode=0, ph=7.1, phSource="measured")
+            self.client.post("/api/aquaponics/device", json=actual, headers=headers).raise_for_status()
+            fake_time += 30
+            invalid = actual | dict(valid=False, ph=None, phSource="unavailable")
+            self.client.post("/api/aquaponics/device", json=invalid, headers=headers).raise_for_status()
+            history = self.client.get(root, params={"window": "1h"}).json()
+            rows = [row for row in history["samples"] if row["boot"] == 706]
+            self.assertEqual(history["step_seconds"], 30)
+            self.assertEqual([row["levelSource"] for row in rows], ["estimated", "measured", "unavailable"])
+            self.assertEqual([row["ph"] for row in rows], [None, 7.1, None])
+            self.assertEqual([row["upperLevel"] for row in rows], [60, 60, None])
+            self.assertEqual(rows[0]["tdsMv"], 1280)
+            response = self.client.get(root + ".csv", params={"window": "1h"})
+            self.assertIn("attachment", response.headers["content-disposition"])
+            self.assertIn("levelSource", response.text)
+            self.assertIn("measured", response.text)
+
     def test_simulated_and_measured_ph_require_an_explicit_source(self):
         self.login()
         sample = dict(
@@ -143,6 +190,13 @@ class AquaponicsCameraTests(unittest.TestCase):
         state = self.client.get("/api/aquaponics/status").json()
         self.assertIn("B", state["allowed_actions"])
         self.assertEqual(state["sample"]["cameraState"], "psram_error")
+        activity = self.client.get("/api/aquaponics/activity").json()
+        self.assertEqual([(row["action"], row["state"]) for row in activity[:5]],
+                         [("R", "blocked"), ("S", "dispatched"), ("A", "superseded"),
+                          ("N", "dispatched"), ("O", "blocked")])
+        self.login("parent")
+        self.assertEqual(self.client.get("/api/aquaponics/activity").json(), [])
+        self.assertEqual(self.client.get("/api/aquaponics/status").json()["allowed_actions"], [])
 
     def test_timed_circulation_accepts_cycle_commands_and_rechecks_mode(self):
         self.login()

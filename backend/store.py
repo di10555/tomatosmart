@@ -14,6 +14,7 @@ def db():
 def init():
  with db() as c:
   c.executescript('''CREATE TABLE IF NOT EXISTS objects(kind TEXT,id TEXT,data TEXT,created TEXT,PRIMARY KEY(kind,id)); CREATE TABLE IF NOT EXISTS telemetry(id INTEGER PRIMARY KEY,device TEXT,batch TEXT,ts TEXT,source TEXT,data TEXT); CREATE INDEX IF NOT EXISTS idx_telemetry ON telemetry(device,ts);''')
+  c.execute('CREATE TABLE IF NOT EXISTS rack_history(slot INTEGER PRIMARY KEY, data TEXT NOT NULL)')
   if 'units' not in [row[1] for row in c.execute('PRAGMA table_info(telemetry)')]:c.execute("ALTER TABLE telemetry ADD COLUMN units TEXT NOT NULL DEFAULT '{}'")
 def put(kind,data,id=None):
  id=id or data.get('id') or uid(); data={**data,'id':id}; data.setdefault('created_at',now())

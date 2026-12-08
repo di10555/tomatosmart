@@ -1,5 +1,7 @@
 # Prototype Instructions
 
+User decision for `aquaponics-p4c6`: 这一分支的网页只面向鱼菜共养台架。总览呈现上层番茄种植、下层鱼缸与双层水路；环境、双泵循环、鱼缸增氧、四色补光、P4 影像识别与本地问答均从专用工作台进入。沿用现有 Vue、FastAPI、SQLite 与 P4 协议，旧番茄架控制和 MQTT 配置不进入这一分支的网页导航。
+
 User preference for `aquaponics-p4c6` judging presentation. Label the interface with fish and plant cultivation, water circulation and aeration. Mark uncalibrated level percentages as estimates. The default competition controls alternate the two water pumps and run aeration on its own timer.
 
 User decision for `aquaponics-p4c6`: 第 2 版「水路循环」串口屏必须支持触摸调控。采用双向 UART，屏 RX 接 GPIO6、屏 TX 接 GPIO16。触摸与网页共用泵保护，启动与复位二次确认，同时提交时停止优先，pH 模拟值仅展示。
