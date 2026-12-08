@@ -24,6 +24,9 @@
 #define PIN_LED_A 13
 #define PIN_LED_B 15
 
+constexpr uint64_t LEVEL_DO_PINS = (1ULL << PIN_WL_UP_DO) | (1ULL << PIN_WL_DN_DO);
+constexpr int EMPTY_TANK_DEMO_TELEMETRY_MODE = 5;
+
 static AquaControl control;
 static AquaLevelState upState, dnState;
 static AquaLevelCfg upCfg, dnCfg;
@@ -40,6 +43,7 @@ static uint32_t bootId;
 static bool flowFault;
 static bool invalidFault;
 static bool airOutput;
+static uint32_t airStarted;
 enum class AirMode { Automatic, On, Off };
 static AirMode airMode = AirMode::Automatic;
 
@@ -211,8 +215,8 @@ static void readLevels(AquaLevels *lv, float *upPct, float *loPct, uint32_t now)
 {
     const uint16_t upAo = (uint16_t)analogRead(PIN_WL_UP_AO);
     const uint16_t dnAo = (uint16_t)analogRead(PIN_WL_DN_AO);
-    const int upDo = digitalRead(PIN_WL_UP_DO);
-    const int dnDo = digitalRead(PIN_WL_DN_DO);
+    const int upDo = gpio_get_level((gpio_num_t)PIN_WL_UP_DO);
+    const int dnDo = gpio_get_level((gpio_num_t)PIN_WL_DN_DO);
 
     const AquaLevelOut u = aqua_level_step(&upState, &upCfg, upAo, upDo, now);
     const AquaLevelOut d = aqua_level_step(&dnState, &dnCfg, dnAo, dnDo, now);
@@ -304,8 +308,11 @@ void setup()
     Serial.printf("Relay OFF levels: lift GPIO%d=%d, return GPIO%d=%d, air GPIO%d=%d\n",
                   PIN_RELAY_LIFT, relayLevel(PIN_RELAY_LIFT, false), PIN_RELAY_RET, relayLevel(PIN_RELAY_RET, false),
                   PIN_RELAY_AIR, relayLevel(PIN_RELAY_AIR, false));
-    pinMode(PIN_WL_UP_DO, INPUT_PULLUP);
-    pinMode(PIN_WL_DN_DO, INPUT_PULLUP);
+    gpio_config_t levelInputs{};
+    levelInputs.pin_bit_mask = LEVEL_DO_PINS;
+    levelInputs.mode = GPIO_MODE_INPUT;
+    levelInputs.pull_up_en = GPIO_PULLUP_ENABLE;
+    gpio_config(&levelInputs);
     analogReadResolution(12);
     analogSetAttenuation(ADC_11db);
     hmiBegin();
@@ -320,13 +327,16 @@ void setup()
     dnCfg.lo_pct = 25; dnCfg.hi_pct = 100;
     aqua_level_init(&upState, now);
     aqua_level_init(&dnState, now);
-    aqua_init(&control, AquaConfig{150, LIFT_LIMIT_MS, RETURN_LIMIT_MS}, now);
+    aqua_init(&control, AquaConfig{150,
+        COMPETITION_EMPTY_TANK ? COMPETITION_PULSE_MS : LIFT_LIMIT_MS,
+        COMPETITION_EMPTY_TANK ? COMPETITION_PULSE_MS : RETURN_LIMIT_MS,
+        COMPETITION_EMPTY_TANK}, now);
     initOneWire();
     scanRoms();
     bootId = esp_random();
     initLights();
-    Serial.printf("Rack configuration: loads=%d levels_calibrated=%d tds=%d camera=%d\n",
-                  ENABLE_LOADS, LEVELS_CALIBRATED, ENABLE_TDS_AO, ENABLE_USB_CAMERA);
+    Serial.printf("Rack configuration: loads=%d levels_calibrated=%d empty_tank=%d tds=%d camera=%d\n",
+                  ENABLE_LOADS, LEVELS_CALIBRATED, COMPETITION_EMPTY_TANK, ENABLE_TDS_AO, ENABLE_USB_CAMERA);
     lanBegin();
     cameraBegin();
 }
@@ -384,12 +394,15 @@ void loop()
     AquaLevels levels{};
     float upper, lower;
     readLevels(&levels, &upper, &lower, now);
-    const bool permitted = ENABLE_LOADS && LEVELS_CALIBRATED;
+    const bool permitted = COMPETITION_EMPTY_TANK || (ENABLE_LOADS && LEVELS_CALIBRATED);
+    const bool measuredLevels = !COMPETITION_EMPTY_TANK && levels.valid;
+    const bool reportedLowerWet = !COMPETITION_EMPTY_TANK && levels.lower_above_min;
+    const bool reportedUpperWet = !COMPETITION_EMPTY_TANK && levels.upper_above_min;
     const bool online = lanHealthy(now);
     const char webAction = lanCommand();
     const char touchAction = hmiReadAction(now, HmiControls{
-        permitted, online, levels.valid, levels.lower_above_min,
-        levels.upper_above_min, airOutput, faultCode()
+        permitted, online, measuredLevels, reportedLowerWet,
+        reportedUpperWet, airOutput, faultCode(), COMPETITION_EMPTY_TANK
     });
     const char action = (webAction == 'S' || touchAction == 'S') ? 'S' :
                         touchAction != '.' ? touchAction : webAction;
@@ -399,26 +412,31 @@ void loop()
         invalidFault = false;
         flowFault = false;
         request = AQUA_RESET_FAULT;
-    } else if (!invalidFault && !flowFault && levels.valid) {
+    } else if (!invalidFault && !flowFault && (COMPETITION_EMPTY_TANK || levels.valid)) {
         if (action == 'A') request = AQUA_AUTO;
         if (action == 'L') request = AQUA_FILL_ONCE;
         if (action == 'R') request = AQUA_RETURN_ONCE;
     }
-    if (control.mode != AQUA_STOP && !levels.valid) invalidFault = true;
+    if (!COMPETITION_EMPTY_TANK && control.mode != AQUA_STOP && !levels.valid) invalidFault = true;
     if (invalidFault || flowFault) request = AQUA_STOP;
 
     AquaPump output = aqua_step(&control, levels, request, now);
-    if (flowStopped(output, upper, now)) {
+    if (!COMPETITION_EMPTY_TANK && flowStopped(output, upper, now)) {
         flowFault = true;
         output = aqua_step(&control, levels, AQUA_STOP, now);
     }
     applyPumps(output);
-    const bool airSafe = permitted && online && levels.valid && levels.lower_above_min && faultCode() == 0;
+    const bool airSafe = permitted && online && faultCode() == 0 &&
+                         (COMPETITION_EMPTY_TANK || (levels.valid && levels.lower_above_min));
     if (!airSafe || action == 'S') airMode = AirMode::Automatic;
-    else if (action == 'O') airMode = AirMode::On;
-    else if (action == 'B') airMode = AirMode::Off;
+    else if (action == 'O' && airMode != AirMode::On) {
+        airMode = AirMode::On;
+        airStarted = now;
+    } else if (action == 'B' || (COMPETITION_EMPTY_TANK && now - airStarted >= COMPETITION_PULSE_MS)) {
+        airMode = AirMode::Off;
+    }
     const bool air = airSafe && (airMode == AirMode::On ||
-                     (airMode == AirMode::Automatic && control.mode != AQUA_STOP));
+                     (!COMPETITION_EMPTY_TANK && airMode == AirMode::Automatic && control.mode != AQUA_STOP));
     relayWrite(PIN_RELAY_AIR, air);
     airOutput = air;
     if (online && action != 'S') {
@@ -433,7 +451,9 @@ void loop()
         const PhReading ph = readPh();
         const char *phSource = ph.source == PhSource::Simulated ? "simulated" :
                                ph.source == PhSource::Measured ? "measured" : "unavailable";
-        hmiDraw(levels.valid, upper, lower, output, air, control.mode, fault, online, ph.value,
+        const float displayedUpper = COMPETITION_EMPTY_TANK ? 0.0f : upper;
+        const float displayedLower = COMPETITION_EMPTY_TANK ? 0.0f : lower;
+        hmiDraw(measuredLevels, displayedUpper, displayedLower, output, air, control.mode, fault, online, ph.value,
                 ph.source == PhSource::Simulated, mappedTemperature,
                 tempOk[0] ? tempC[0] : NAN, tempOk[1] ? tempC[1] : NAN);
         char t0[20] = "null", t1[20] = "null", tds[20] = "null", phText[20] = "null";
@@ -447,17 +467,18 @@ void loop()
                  "\"tempMapped\":%s,\"ph\":%s,\"phSource\":\"%s\","
                  "\"tdsMv\":%s,\"valid\":%s,\"ready\":%s,\"mode\":%d,\"pump\":%d,\"air\":%s,\"fault\":%d,"
                  "\"protocol\":2,\"upperWet\":%s,\"lowerWet\":%s,\"led\":\"%s\",\"cameraState\":\"%s\"}",
-                 (unsigned long)bootId, upper, lower, t0, t1,
+                 (unsigned long)bootId, displayedUpper, displayedLower, t0, t1,
                  mappedTemperature ? "true" : "false", phText, phSource, tds,
-                 levels.valid ? "true" : "false", permitted ? "true" : "false",
-                 (int)control.mode, (int)output, air ? "true" : "false", fault,
-                 levels.upper_above_min ? "true" : "false", levels.lower_above_min ? "true" : "false",
+                 measuredLevels ? "true" : "false", permitted ? "true" : "false",
+                 COMPETITION_EMPTY_TANK ? EMPTY_TANK_DEMO_TELEMETRY_MODE : (int)control.mode,
+                 (int)output, air ? "true" : "false", fault,
+                 reportedUpperWet ? "true" : "false", reportedLowerWet ? "true" : "false",
                  lightState, cameraStatus());
         lanSubmit(json);
         Serial.println(json);
         Serial.printf("AO_UP=%u AO_DOWN=%u DO_UP=%d DO_DOWN=%d uptime_ms=%lu reset_reason=%d\n",
-                      analogRead(PIN_WL_UP_AO), analogRead(PIN_WL_DN_AO), digitalRead(PIN_WL_UP_DO),
-                      digitalRead(PIN_WL_DN_DO), (unsigned long)now, (int)esp_reset_reason());
+                      analogRead(PIN_WL_UP_AO), analogRead(PIN_WL_DN_AO), gpio_get_level((gpio_num_t)PIN_WL_UP_DO),
+                      gpio_get_level((gpio_num_t)PIN_WL_DN_DO), (unsigned long)now, (int)esp_reset_reason());
     }
     hmiUpdate();
     delay(40);

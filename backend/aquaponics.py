@@ -20,6 +20,7 @@ ACTIONS = {
 ONLINE_SECONDS = 5
 COMMAND_SECONDS = 3
 DEVICE_ID = "AQUA-P4C6"
+EMPTY_TANK_DEMO_MODE = 5
 
 
 class Sample(BaseModel):
@@ -74,6 +75,12 @@ def blocked_action(sample: Sample, action: Action) -> str | None:
         return None if sample.led in ("off", "segmented", "error") else "主板未启用 WS2812 灯带"
     if action == "B":
         return None
+    if sample.mode == EMPTY_TANK_DEMO_MODE:
+        if action in ("A", "X"):
+            return "无水演示使用手动点动"
+        if not sample.ready or sample.fault:
+            return "主板尚未就绪或报告故障"
+        return None
     if not sample.ready or not sample.valid:
         return "泵负载未解锁或液位无效"
     if action == "X":
@@ -113,9 +120,10 @@ def router(actor, teacher, editor, demo, save_photo):
             if not device_key() or latest is None or age >= ONLINE_SECONDS:
                 return None
             sample, stamp = latest, received_at
+        measured_levels = sample.valid and sample.ready and sample.mode != EMPTY_TANK_DEMO_MODE
         candidates = [
-            ("upper_level", sample.upper if sample.valid and sample.ready else None, "%"),
-            ("lower_level", sample.lower if sample.valid and sample.ready else None, "%"),
+            ("upper_level", sample.upper if measured_levels else None, "%"),
+            ("lower_level", sample.lower if measured_levels else None, "%"),
             ("upper_water_temp", sample.temp0 if sample.tempMapped else None, "°C"),
             ("lower_water_temp", sample.temp1 if sample.tempMapped else None, "°C"),
             ("tds_signal", sample.tdsMv, "mV"),

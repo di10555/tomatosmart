@@ -61,6 +61,11 @@ constexpr char locked[] = "\xB8\xBA\xD4\xD8\xD2\xD1\xCB\xF8\xB6\xA8";
 constexpr char connectFirst[] = "\xC7\xEB\xCF\xC8\xC1\xAA\xCD\xF8";
 constexpr char inspectFault[] = "\xC7\xEB\xCF\xC8\xC5\xC5\xB2\xE9\xB9\xCA\xD5\xCF";
 constexpr char ready[] = "\xBE\xCD\xD0\xF7";
+constexpr char emptyTank[] = "\xCE\xDE\xCB\xAE\xD1\xDD\xCA\xBE";
+constexpr char levelEstimate[] = "\xCB\xAE\xCE\xBB\xB9\xC0\xCB\xE3";
+constexpr char liftPulse[] = "\xCC\xE1\xC9\xFD\xB5\xE3\xB6\xAF";
+constexpr char returnPulse[] = "\xBB\xD8\xC1\xF7\xB5\xE3\xB6\xAF";
+constexpr char airPulse[] = "\xD4\xF6\xD1\xF5\xB5\xE3\xB6\xAF";
 
 struct Batch {
     uint8_t bytes[512];
@@ -153,9 +158,9 @@ const char *labelFor(char action)
 {
     switch (action) {
     case 'A': return autoCycle;
-    case 'L': return liftOnce;
-    case 'R': return returnOnce;
-    case 'O': return airOn;
+    case 'L': return gates.emptyTankDemo ? liftPulse : liftOnce;
+    case 'R': return gates.emptyTankDemo ? returnPulse : returnOnce;
+    case 'O': return gates.emptyTankDemo ? airPulse : airOn;
     case 'B': return airOff;
     case 'X': return reset;
     default: return stopAll;
@@ -183,7 +188,9 @@ const char *cycleText(int pump, int mode)
 bool allows(char action)
 {
     if (action == 'S' || action == 'B') return true;
-    if (!gates.permitted || !gates.online || !gates.levelsValid) return false;
+    if (!gates.permitted || !gates.online) return false;
+    if (gates.emptyTankDemo) return !gates.fault && (action == 'L' || action == 'R' || action == 'O');
+    if (!gates.levelsValid) return false;
     if (action == 'X') return gates.fault && gates.fault != 9 && gates.lowerWet;
     if (gates.fault) return false;
     return action == 'R' ? gates.upperWet : gates.lowerWet;
@@ -313,7 +320,8 @@ bool prepareLive(Batch &out, int part, bool force)
     } else if (part == 3) {
         if (!force && desired.mode == sent.mode && desired.pump == sent.pump &&
             desired.fault == sent.fault && desired.online == sent.online) return false;
-        const char *mode = desired.fault ? faulted : cycleText(desired.pump, desired.mode);
+        const char *mode = desired.fault ? faulted :
+                           (gates.emptyTankDemo && !desired.pump ? emptyTank : cycleText(desired.pump, desired.mode));
         out.fill(149, 2, 163, 24, background);
         out.dot(159, 14, 4, desired.online ? mint : amber);
         out.text(168, 3, 36, 23, desired.online ? mint : amber, desired.online ? linked : offline);
@@ -328,6 +336,7 @@ bool prepareLive(Batch &out, int part, bool force)
         const char *source = desired.ph[0] == '-' ? unavailable : desired.phSimulated ? sim : measured;
         snprintf(ph, sizeof ph, "pH %s  %s", desired.ph, source);
         out.text(10, 192, 210, 20, desired.phSimulated ? amber : white, ph);
+        if (gates.emptyTankDemo) out.text(226, 192, 81, 20, amber, levelEstimate, 2);
     }
     return true;
 }
@@ -357,7 +366,8 @@ void drawControls(Batch &out)
         button(out, returnButton, cancel, card, white);
         button(out, airButton, confirm, mint, ink);
     } else if (screen == Screen::Control) {
-        actionButton(out, autoButton, 'A');
+        if (gates.emptyTankDemo) button(out, autoButton, emptyTank, card, amber);
+        else actionButton(out, autoButton, 'A');
         actionButton(out, liftButton, 'L');
         actionButton(out, returnButton, 'R');
         actionButton(out, airButton, gates.air ? 'B' : 'O');
@@ -378,6 +388,7 @@ void drawGuard(Batch &out)
     out.text(210, 3, 100, 23, white, screen == Screen::Control ? controlTitle : warning, 2);
     out.fill(9, 188, 301, 21, background);
     const char *status = !gates.permitted ? locked : !gates.online ? connectFirst :
+                         gates.emptyTankDemo ? (gates.fault ? inspectFault : emptyTank) :
                          !gates.levelsValid ? waitingLevel : gates.fault ? inspectFault :
                          !gates.lowerWet ? lowLevel : ready;
     out.text(9, 188, 301, 21, status == ready ? mint : amber,
@@ -507,7 +518,8 @@ char hmiReadAction(uint32_t now, HmiControls controls)
 {
     if (gates.permitted != controls.permitted || gates.online != controls.online ||
         gates.levelsValid != controls.levelsValid || gates.lowerWet != controls.lowerWet ||
-        gates.upperWet != controls.upperWet || gates.air != controls.air || gates.fault != controls.fault) {
+        gates.upperWet != controls.upperWet || gates.air != controls.air || gates.fault != controls.fault ||
+        gates.emptyTankDemo != controls.emptyTankDemo) {
         controlsDrawn = guardDrawn = false;
     }
     gates = controls;
@@ -544,7 +556,8 @@ void hmiDraw(bool levelsValid, float upper, float lower, int pump, bool air, int
     const float temperatures[] = {temp0, temp1};
     for (int i = 0; i < 2; ++i) {
         Reading &tank = desired.tank[i];
-        if (levelsValid && isfinite(levels[i])) snprintf(tank.height, sizeof tank.height, "%.0f%%", levels[i]);
+        if (gates.emptyTankDemo) snprintf(tank.height, sizeof tank.height, "~%.0f%%", levels[i]);
+        else if (levelsValid && isfinite(levels[i])) snprintf(tank.height, sizeof tank.height, "%.0f%%", levels[i]);
         else strcpy(tank.height, "--");
         if (!tempMapped) strcpy(tank.temperature, unmapped);
         else if (isfinite(temperatures[i])) snprintf(tank.temperature, sizeof tank.temperature, "%.1f C", temperatures[i]);

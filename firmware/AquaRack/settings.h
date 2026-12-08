@@ -11,9 +11,12 @@ constexpr char DEVICE_URL[] = "";
 constexpr char DEVICE_KEY[] = "";
 #endif
 
-// Leave false for first boot with the pumps physically unplugged.
+// Normal water circulation requires a verified installation and calibrated levels.
 constexpr bool ENABLE_LOADS = false;
 constexpr bool LEVELS_CALIBRATED = false;
+// The current competition setup uses an empty tank and manually timed outputs.
+constexpr bool COMPETITION_EMPTY_TANK = true;
+constexpr uint32_t COMPETITION_PULSE_MS = 4000;
 constexpr bool ENABLE_LED = true;  // 5 V WS2812, GRB. Both strips boot dark.
 #ifndef AQUA_TDS_ENABLED
 #define AQUA_TDS_ENABLED false

@@ -23,7 +23,9 @@ const commands = [
 ];
 const lightCommands = [['N', '开启四色补光'], ['F', '关闭补光']];
 const commandLabels = Object.fromEntries([...commands, ...lightCommands]);
-const modes = { 1:'已停止', 2:'自动循环', 3:'提升一次', 4:'回流一次' };
+const pulseLabels = { L: '提升点动', R: '回流点动', O: '增氧点动' };
+const EMPTY_TANK_DEMO_MODE = 5;
+const modes = { 1:'已停止', 2:'自动循环', 3:'提升一次', 4:'回流一次', [EMPTY_TANK_DEMO_MODE]:'无水演示' };
 const faults = { 0:'无', 3:'下层水位过低', 4:'液位信号异常', 5:'泵运行超时', 6:'水位未按预期变化', 9:'固件配置错误' };
 const lightLabels = { disabled: '固件未启用', off: '已关闭', segmented: '四色补光中', error: '主板报告灯带驱动异常' };
 const cameraStates = {
@@ -37,7 +39,11 @@ const cameraStates = {
   upload_error: '主板已抓拍，后端上传未成功，请查看主板串口的 HTTP 状态',
 };
 const sample = computed(() => status.value?.online ? status.value.sample : null);
-const level = computed(() => sample.value?.valid ? sample.value : null);
+const emptyTankDemo = computed(() => sample.value?.mode === EMPTY_TANK_DEMO_MODE);
+const level = computed(() => emptyTankDemo.value || sample.value?.valid ? sample.value : null);
+const visibleCommands = computed(() => commands
+  .filter(([action]) => emptyTankDemo.value ? !['A', 'X'].includes(action) : !['O', 'B'].includes(action) || sample.value?.protocol === 2)
+  .map(([action, label]) => [action, emptyTankDemo.value ? pulseLabels[action] ?? label : label]));
 const actuators = computed(() => [
   ['提升泵', 'water-flash-line', sample.value?.pump === 1],
   ['回流泵', 'water-flash-line', sample.value?.pump === 2],
@@ -105,7 +111,7 @@ onBeforeUnmount(() => {
     <div class="page-heading">
       <div>
         <h1>鱼菜共养台架</h1>
-        <p>ESP32-P4/C6 · 桌面清水演示</p>
+        <p>ESP32-P4/C6 · {{ emptyTankDemo ? '无水演示' : '桌面清水演示' }}</p>
       </div>
       <div class="actions"><span class="lesson-state" :class="{ online: status?.online }">
         <b />{{ error ? '服务连接失败' : !status ? '连接中' : !status.enabled ? '未配置主板' : status.online ? '主板在线' : '主板离线' }}
@@ -118,7 +124,7 @@ onBeforeUnmount(() => {
 
     <div class="rack-readings">
       <section class="panel">
-        <div class="panel-heading"><h2>种植箱与鱼缸</h2><small>YW01</small></div>
+        <div class="panel-heading"><h2>种植箱与鱼缸</h2><small>{{ emptyTankDemo ? '空缸估算' : 'YW01' }}</small></div>
         <dl class="rack-values">
           <div><dt>上层液位</dt><dd>{{ reading(level?.upper, '%') }}</dd></div>
           <div><dt>下层液位</dt><dd>{{ reading(level?.lower, '%') }}</dd></div>
@@ -149,6 +155,7 @@ onBeforeUnmount(() => {
         <span class="tag">{{ !sample ? '状态未知' : on ? '主板输出已开启' : '主板输出已关闭' }}</span>
       </div>
       <p v-if="sample?.fault" class="notice rack-note" role="alert">主板故障 E{{ sample.fault }} · {{ faults[sample.fault] ?? '请检查台架' }}</p>
+      <p v-else-if="emptyTankDemo" class="rack-note">点动约 4 秒后自动停止。液位按空缸显示。</p>
       <p v-else-if="sample && !sample.ready" class="rack-note">台架模式，泵负载尚未解锁。</p>
       <p v-else-if="sample && !sample.valid" class="rack-note">等待有效液位，启动操作已锁定。</p>
       <p v-else-if="sample?.upperWet === false || sample?.lowerWet === false" class="rack-note">
@@ -158,12 +165,12 @@ onBeforeUnmount(() => {
       <p v-if="sample && sample.protocol < 2" class="rack-note">请更新主板固件以启用网页增氧和灯带控制。</p>
       <p v-if="status?.enabled && !status.can_control" class="rack-note">控制需使用启用密码登录的教师或管理员账号。</p>
       <div v-if="status?.can_control" class="actions rack-actions">
-        <button v-for="[action, label] in commands.filter(([action]) => !['O', 'B'].includes(action) || sample?.protocol === 2)" :key="action" type="button"
+        <button v-for="[action, label] in visibleCommands" :key="action" type="button"
           :class="{ primary: action === 'A' }" :disabled="busy || !allow(action)"
           @click="emit('command', { action, label })">{{ label }}</button>
       </div>
       <div class="panel-bottom">
-        <span v-if="status?.pending" role="status">等待主板领取{{ commandLabels[status.pending] }}请求</span>
+        <span v-if="status?.pending" role="status">等待主板领取{{ (emptyTankDemo && pulseLabels[status.pending]) || commandLabels[status.pending] }}请求</span>
         <span v-if="status?.received_at">最近接收 {{ new Date(status.received_at).toLocaleTimeString('zh-CN') }}</span>
       </div>
     </section>

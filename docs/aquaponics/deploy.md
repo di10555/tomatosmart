@@ -51,7 +51,13 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 2. 安装 Arduino-ESP32 **3.3.5**，选择 ESP32P4 Dev Module 和早期芯片选项。在工具菜单将 **PSRAM 设为 Enabled**，摄像头的帧缓冲依赖它。摄像头占用 USB OTG 口。若电脑使用 ESP32 的 USB Serial/JTAG 口（Windows 硬件 ID `VID_303A&PID_1001`），将 USB Mode 设为 **Hardware CDC and JTAG**、USB CDC On Boot 设为 **Enabled**，才能在这个口看到程序日志。若接板上 CH343 下载口，则关闭 USB CDC On Boot，让日志走 UART0。
 3. 以 USB Serial/JTAG 为例，在默认空载配置下运行 `arduino-cli compile --fqbn esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc --output-dir build/aquarack firmware/AquaRack`。找到实际串口后，使用 Arduino IDE 上传，或执行 `arduino-cli upload -p COM实际号 --fqbn esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc --input-dir build/aquarack firmware/AquaRack`。使用 CH343 时两条命令的 `CDCOnBoot` 改为 `default`。接线见 [改线教程](wiring.md)。
 4. 保持三路泵负载断开，打开 115200 串口监视器。烧录后网页应在收到样本时显示在线。若一直离线，依次核对设备 URL、密钥、C6 的 ESP-Hosted 从机固件与 SDIO 配置。C6 引脚方案适用接线文档所列板卡。
-5. 更新时同时部署新版网页和后端，再配合新版 P4 固件。进入「鱼菜台架」可控制双泵自动循环、单次提升、单次回流、增氧和 WS2812 四色补光。完成液位校准、继电器空载试验和独立重力溢流后，再按 [实体联调说明](wiring.md) 启用泵负载。网页显示「请求已排队」后，用主板上报与现场动作核对。
+5. 更新时同时部署新版网页和后端，再配合新版 P4 固件。网页显示「请求已排队」后，用主板上报与现场动作核对。空载测试时应看到继电器或主板输出指示的变化。
+
+### 比赛空缸演示
+
+当前 `firmware/AquaRack/settings.h` 中的 `COMPETITION_EMPTY_TANK` 为 `true`。网页和触屏提供「提升点动」「回流点动」「增氧点动」与「全部停泵」。每次点动约 4 秒，提升与回流互斥。上电先关闭三路，停泵或主板与服务端失联后关闭输出。空缸水位显示估算 0%，液位和流量不参与本模式的点动，串口继续输出 YW01 的原始 AO 和 DO。接实体负载时使用支持空转的水泵，并按小泵铭牌使用 3 V 电源。
+
+更新网页的电脑在已有克隆目录执行 `git pull --ff-only` 和 `docker compose up -d --build api web`。恢复带水运行时把 `COMPETITION_EMPTY_TANK` 设为 `false`，再按 [实体联调说明](wiring.md) 验证液位保护和溢流，完成后开启正常负载开关并重新烧录。
 
 ## 5. 验收摄像头、识别和 pH
 
