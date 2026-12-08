@@ -43,8 +43,8 @@ static void complete_stroke(AquaControl *c, AquaPump done, uint32_t now)
 AquaPump aqua_step(AquaControl *c, AquaLevels lv, AquaRequest req, uint32_t now)
 {
     const bool levels_ok = lv.valid && (!lv.upper_at_max || lv.upper_above_min);
-    const bool empty_tank = c->config.empty_tank;
-    if (empty_tank && (req == AQUA_AUTO || req == AQUA_RESET_FAULT)) req = AQUA_NONE;
+    const bool timed = c->config.timed_circulation;
+    if (timed && req != AQUA_AUTO && req != AQUA_STOP) req = AQUA_NONE;
 
     if (req == AQUA_STOP) {
         c->mode = AQUA_STOP;
@@ -64,24 +64,24 @@ AquaPump aqua_step(AquaControl *c, AquaLevels lv, AquaRequest req, uint32_t now)
         if (req != c->mode) {
             drive(c, AQUA_PUMPS_OFF, now);
             c->mode = req;
-            c->return_next = lv.upper_at_max;
+            c->return_next = !timed && lv.upper_at_max;
         }
     }
 
     if (c->mode == AQUA_STOP) return AQUA_PUMPS_OFF;
-    if (!empty_tank && !levels_ok) return fault_stop(c, AQUA_LEVEL_INVALID, now);
+    if (!timed && !levels_ok) return fault_stop(c, AQUA_LEVEL_INVALID, now);
 
     const uint32_t elapsed = now - c->output_since_ms;
     const AquaPump want = (c->mode == AQUA_RETURN_ONCE || (c->mode == AQUA_AUTO && c->return_next))
                           ? AQUA_RETURN_PUMP : AQUA_LIFT_PUMP;
 
-    if (!empty_tank && want == AQUA_LIFT_PUMP && !lv.lower_above_min &&
+    if (!timed && want == AQUA_LIFT_PUMP && !lv.lower_above_min &&
         (c->output == AQUA_LIFT_PUMP || !lv.upper_at_max)) {
         return fault_stop(c, AQUA_LOWER_TANK_LOW, now);
     }
 
     const bool at_end = (want == AQUA_LIFT_PUMP) ? lv.upper_at_max : !lv.upper_above_min;
-    if (!empty_tank && at_end) {
+    if (!timed && at_end) {
         complete_stroke(c, want, now);
         return c->output;
     }
@@ -92,7 +92,7 @@ AquaPump aqua_step(AquaControl *c, AquaLevels lv, AquaRequest req, uint32_t now)
         const uint32_t limit = (want == AQUA_LIFT_PUMP) ? c->config.lift_limit_ms
                                                         : c->config.return_limit_ms;
         if (elapsed >= limit) {
-            if (!empty_tank) return fault_stop(c, AQUA_PUMP_TIMEOUT, now);
+            if (!timed) return fault_stop(c, AQUA_PUMP_TIMEOUT, now);
             complete_stroke(c, want, now);
         }
     }

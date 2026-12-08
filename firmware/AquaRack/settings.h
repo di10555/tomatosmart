@@ -14,9 +14,11 @@ constexpr char DEVICE_KEY[] = "";
 // Normal water circulation requires a verified installation and calibrated levels.
 constexpr bool ENABLE_LOADS = false;
 constexpr bool LEVELS_CALIBRATED = false;
-// The current competition setup uses an empty tank and manually timed outputs.
-constexpr bool COMPETITION_EMPTY_TANK = true;
-constexpr uint32_t COMPETITION_PULSE_MS = 4000;
+// The competition rack uses timed circulation independent of the level estimates.
+constexpr bool TIMED_CIRCULATION = true;
+constexpr uint32_t CIRCULATION_RUN_MS = 4000, CIRCULATION_GAP_MS = 1000;
+constexpr uint32_t AERATION_ON_MS = 4000, AERATION_OFF_MS = 4000;
+constexpr uint16_t TIMED_LOWER_DRY_ADC = 1000, TIMED_LOWER_WET_ADC = 1580;
 constexpr bool ENABLE_LED = true;  // 5 V WS2812, GRB. Both strips boot dark.
 #ifndef AQUA_TDS_ENABLED
 #define AQUA_TDS_ENABLED false

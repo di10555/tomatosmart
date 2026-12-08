@@ -11,7 +11,7 @@ struct HmiControls {
     bool upperWet;
     bool air;
     int fault;
-    bool emptyTankDemo;
+    bool timedCirculation;
 };
 char hmiReadAction(uint32_t now, HmiControls controls);
 void hmiDraw(bool levelsValid, float upper, float lower, int pump, bool air, int mode, int fault, bool online,

@@ -25,7 +25,7 @@
 #define PIN_LED_B 15
 
 constexpr uint64_t LEVEL_DO_PINS = (1ULL << PIN_WL_UP_DO) | (1ULL << PIN_WL_DN_DO);
-constexpr int EMPTY_TANK_DEMO_TELEMETRY_MODE = 5;
+constexpr int TIMED_CIRCULATION_TELEMETRY_MODE = 5;
 
 static AquaControl control;
 static AquaLevelState upState, dnState;
@@ -322,21 +322,22 @@ void setup()
     upCfg.do_en = true; upCfg.do_active_low = UPPER_DO_ACTIVE_LOW;
     upCfg.settle_ms = 1500; upCfg.debounce_ms = 300;
     dnCfg = upCfg;
-    dnCfg.ao_dry = DN_DRY; dnCfg.ao_wet = DN_WET;
+    dnCfg.ao_dry = TIMED_CIRCULATION ? TIMED_LOWER_DRY_ADC : DN_DRY;
+    dnCfg.ao_wet = TIMED_CIRCULATION ? TIMED_LOWER_WET_ADC : DN_WET;
     dnCfg.do_active_low = LOWER_DO_ACTIVE_LOW;
     dnCfg.lo_pct = 25; dnCfg.hi_pct = 100;
     aqua_level_init(&upState, now);
     aqua_level_init(&dnState, now);
-    aqua_init(&control, AquaConfig{150,
-        COMPETITION_EMPTY_TANK ? COMPETITION_PULSE_MS : LIFT_LIMIT_MS,
-        COMPETITION_EMPTY_TANK ? COMPETITION_PULSE_MS : RETURN_LIMIT_MS,
-        COMPETITION_EMPTY_TANK}, now);
+    aqua_init(&control, AquaConfig{TIMED_CIRCULATION ? CIRCULATION_GAP_MS : 150U,
+        TIMED_CIRCULATION ? CIRCULATION_RUN_MS : LIFT_LIMIT_MS,
+        TIMED_CIRCULATION ? CIRCULATION_RUN_MS : RETURN_LIMIT_MS,
+        TIMED_CIRCULATION}, now);
     initOneWire();
     scanRoms();
     bootId = esp_random();
     initLights();
-    Serial.printf("Rack configuration: loads=%d levels_calibrated=%d empty_tank=%d tds=%d camera=%d\n",
-                  ENABLE_LOADS, LEVELS_CALIBRATED, COMPETITION_EMPTY_TANK, ENABLE_TDS_AO, ENABLE_USB_CAMERA);
+    Serial.printf("Rack configuration: loads=%d levels_calibrated=%d timed_circulation=%d tds=%d camera=%d\n",
+                  ENABLE_LOADS, LEVELS_CALIBRATED, TIMED_CIRCULATION, ENABLE_TDS_AO, ENABLE_USB_CAMERA);
     lanBegin();
     cameraBegin();
 }
@@ -394,15 +395,16 @@ void loop()
     AquaLevels levels{};
     float upper, lower;
     readLevels(&levels, &upper, &lower, now);
-    const bool permitted = COMPETITION_EMPTY_TANK || (ENABLE_LOADS && LEVELS_CALIBRATED);
-    const bool measuredLevels = !COMPETITION_EMPTY_TANK && levels.valid;
-    const bool reportedLowerWet = !COMPETITION_EMPTY_TANK && levels.lower_above_min;
-    const bool reportedUpperWet = !COMPETITION_EMPTY_TANK && levels.upper_above_min;
+    const bool permitted = TIMED_CIRCULATION || (ENABLE_LOADS && LEVELS_CALIBRATED);
+    const bool measuredLevels = !TIMED_CIRCULATION && levels.valid;
+    const bool reportedLowerWet = !TIMED_CIRCULATION && levels.lower_above_min;
+    const bool reportedUpperWet = !TIMED_CIRCULATION && levels.upper_above_min;
     const bool online = lanHealthy(now);
     const char webAction = lanCommand();
     const char touchAction = hmiReadAction(now, HmiControls{
         permitted, online, measuredLevels, reportedLowerWet,
-        reportedUpperWet, airOutput, faultCode(), COMPETITION_EMPTY_TANK
+        reportedUpperWet, TIMED_CIRCULATION ? airMode == AirMode::On : airOutput,
+        faultCode(), TIMED_CIRCULATION
     });
     const char action = (webAction == 'S' || touchAction == 'S') ? 'S' :
                         touchAction != '.' ? touchAction : webAction;
@@ -412,31 +414,32 @@ void loop()
         invalidFault = false;
         flowFault = false;
         request = AQUA_RESET_FAULT;
-    } else if (!invalidFault && !flowFault && (COMPETITION_EMPTY_TANK || levels.valid)) {
+    } else if (!invalidFault && !flowFault && (TIMED_CIRCULATION || levels.valid)) {
         if (action == 'A') request = AQUA_AUTO;
         if (action == 'L') request = AQUA_FILL_ONCE;
         if (action == 'R') request = AQUA_RETURN_ONCE;
     }
-    if (!COMPETITION_EMPTY_TANK && control.mode != AQUA_STOP && !levels.valid) invalidFault = true;
+    if (!TIMED_CIRCULATION && control.mode != AQUA_STOP && !levels.valid) invalidFault = true;
     if (invalidFault || flowFault) request = AQUA_STOP;
 
     AquaPump output = aqua_step(&control, levels, request, now);
-    if (!COMPETITION_EMPTY_TANK && flowStopped(output, upper, now)) {
+    if (!TIMED_CIRCULATION && flowStopped(output, upper, now)) {
         flowFault = true;
         output = aqua_step(&control, levels, AQUA_STOP, now);
     }
     applyPumps(output);
     const bool airSafe = permitted && online && faultCode() == 0 &&
-                         (COMPETITION_EMPTY_TANK || (levels.valid && levels.lower_above_min));
+                         (TIMED_CIRCULATION || (levels.valid && levels.lower_above_min));
     if (!airSafe || action == 'S') airMode = AirMode::Automatic;
     else if (action == 'O' && airMode != AirMode::On) {
         airMode = AirMode::On;
         airStarted = now;
-    } else if (action == 'B' || (COMPETITION_EMPTY_TANK && now - airStarted >= COMPETITION_PULSE_MS)) {
+    } else if (action == 'B') {
         airMode = AirMode::Off;
     }
-    const bool air = airSafe && (airMode == AirMode::On ||
-                     (!COMPETITION_EMPTY_TANK && airMode == AirMode::Automatic && control.mode != AQUA_STOP));
+    const bool airOnPhase = !TIMED_CIRCULATION || (now - airStarted) % (AERATION_ON_MS + AERATION_OFF_MS) < AERATION_ON_MS;
+    const bool air = airSafe && ((airMode == AirMode::On && airOnPhase) ||
+                     (!TIMED_CIRCULATION && airMode == AirMode::Automatic && control.mode != AQUA_STOP));
     relayWrite(PIN_RELAY_AIR, air);
     airOutput = air;
     if (online && action != 'S') {
@@ -451,8 +454,8 @@ void loop()
         const PhReading ph = readPh();
         const char *phSource = ph.source == PhSource::Simulated ? "simulated" :
                                ph.source == PhSource::Measured ? "measured" : "unavailable";
-        const float displayedUpper = COMPETITION_EMPTY_TANK ? 0.0f : upper;
-        const float displayedLower = COMPETITION_EMPTY_TANK ? 0.0f : lower;
+        const float displayedUpper = TIMED_CIRCULATION ? constrain(upper, 0.0f, 100.0f) : upper;
+        const float displayedLower = TIMED_CIRCULATION ? constrain(lower, 0.0f, 100.0f) : lower;
         hmiDraw(measuredLevels, displayedUpper, displayedLower, output, air, control.mode, fault, online, ph.value,
                 ph.source == PhSource::Simulated, mappedTemperature,
                 tempOk[0] ? tempC[0] : NAN, tempOk[1] ? tempC[1] : NAN);
@@ -470,7 +473,7 @@ void loop()
                  (unsigned long)bootId, displayedUpper, displayedLower, t0, t1,
                  mappedTemperature ? "true" : "false", phText, phSource, tds,
                  measuredLevels ? "true" : "false", permitted ? "true" : "false",
-                 COMPETITION_EMPTY_TANK ? EMPTY_TANK_DEMO_TELEMETRY_MODE : (int)control.mode,
+                 TIMED_CIRCULATION ? TIMED_CIRCULATION_TELEMETRY_MODE : (int)control.mode,
                  (int)output, air ? "true" : "false", fault,
                  reportedUpperWet ? "true" : "false", reportedLowerWet ? "true" : "false",
                  lightState, cameraStatus());

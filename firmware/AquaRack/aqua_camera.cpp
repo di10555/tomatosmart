@@ -15,6 +15,7 @@ namespace {
 constexpr size_t FRAME_BYTES = 256 * 1024;
 constexpr uint32_t CAPTURE_INTERVAL_MS = 10000;
 constexpr uint32_t CAPTURE_RETRY_MS = 2000;
+constexpr uint32_t USB_RESCAN_MS = 15000;
 SemaphoreHandle_t captureLock;
 SemaphoreHandle_t captureReady;
 uint8_t *jpeg;
@@ -120,9 +121,9 @@ void cameraTask(void *)
     }
 
     const uvc_host_stream_format_t formats[] = {
+        {640, 480, 0, UVC_VS_FORMAT_MJPEG},
         {640, 480, 15, UVC_VS_FORMAT_MJPEG},
         {640, 360, 15, UVC_VS_FORMAT_MJPEG},
-        {640, 480, 0, UVC_VS_FORMAT_MJPEG},
         {320, 240, 0, UVC_VS_FORMAT_MJPEG},
         {640, 360, 0, UVC_VS_FORMAT_MJPEG},
         {800, 600, 0, UVC_VS_FORMAT_MJPEG},
@@ -130,6 +131,13 @@ void cameraTask(void *)
     };
     unsigned formatIndex = 0;
     for (;;) {
+        usb_host_lib_info_t host{};
+        if (usb_host_lib_info(&host) == ESP_OK && host.num_devices == 0) {
+            setState("waiting_camera");
+            formatIndex = 0;
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
         uvc_host_stream_config_t config{};
         config.frame_cb = onFrame;
         config.event_cb = onStreamEvent;
@@ -207,7 +215,8 @@ void cameraTask(void *)
 
 void usbTask(void *)
 {
-    const usb_host_config_t config{};
+    usb_host_config_t config{};
+    config.root_port_unpowered = true;
     const esp_err_t installed = usb_host_install(&config);
     if (installed != ESP_OK) {
         setState("usb_error");
@@ -222,10 +231,26 @@ void usbTask(void *)
         vTaskDelete(nullptr);
         return;
     }
+    vTaskDelay(pdMS_TO_TICKS(300));
+    const esp_err_t started = usb_host_lib_set_root_port_power(true);
+    if (started != ESP_OK) Serial.printf("USB OTG start: %s\n", esp_err_to_name(started));
+    uint32_t lastDeviceOrScan = millis();
     for (;;) {
         uint32_t events = 0;
-        usb_host_lib_handle_events(portMAX_DELAY, &events);
+        usb_host_lib_handle_events(pdMS_TO_TICKS(500), &events);
         if (events & USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS) usb_host_device_free_all();
+        usb_host_lib_info_t host{};
+        if (usb_host_lib_info(&host) != ESP_OK) continue;
+        const uint32_t now = millis();
+        if (host.num_devices != 0) lastDeviceOrScan = now;
+        else if (now - lastDeviceOrScan >= USB_RESCAN_MS) {
+            lastDeviceOrScan = now;
+            const esp_err_t stopped = usb_host_lib_set_root_port_power(false);
+            if (stopped == ESP_OK) vTaskDelay(pdMS_TO_TICKS(120));
+            const esp_err_t rescanned = usb_host_lib_set_root_port_power(true);
+            Serial.printf("USB OTG rescan: port off=%s, port on=%s\n",
+                          esp_err_to_name(stopped), esp_err_to_name(rescanned));
+        }
     }
 }
 

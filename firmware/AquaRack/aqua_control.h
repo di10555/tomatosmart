@@ -12,7 +12,7 @@ struct AquaConfig {
     uint32_t settle_ms;
     uint32_t lift_limit_ms;
     uint32_t return_limit_ms;
-    bool empty_tank = false;
+    bool timed_circulation = false;
 };
 
 struct AquaLevels {

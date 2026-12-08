@@ -20,7 +20,7 @@ ACTIONS = {
 ONLINE_SECONDS = 5
 COMMAND_SECONDS = 3
 DEVICE_ID = "AQUA-P4C6"
-EMPTY_TANK_DEMO_MODE = 5
+TIMED_CIRCULATION_MODE = 5
 
 
 class Sample(BaseModel):
@@ -75,9 +75,9 @@ def blocked_action(sample: Sample, action: Action) -> str | None:
         return None if sample.led in ("off", "segmented", "error") else "主板未启用 WS2812 灯带"
     if action == "B":
         return None
-    if sample.mode == EMPTY_TANK_DEMO_MODE:
-        if action in ("A", "X"):
-            return "无水演示使用手动点动"
+    if sample.mode == TIMED_CIRCULATION_MODE:
+        if action in ("L", "R", "X"):
+            return "定时循环使用双泵交替和增氧循环"
         if not sample.ready or sample.fault:
             return "主板尚未就绪或报告故障"
         return None
@@ -120,7 +120,7 @@ def router(actor, teacher, editor, demo, save_photo):
             if not device_key() or latest is None or age >= ONLINE_SECONDS:
                 return None
             sample, stamp = latest, received_at
-        measured_levels = sample.valid and sample.ready and sample.mode != EMPTY_TANK_DEMO_MODE
+        measured_levels = sample.valid and sample.ready and sample.mode != TIMED_CIRCULATION_MODE
         candidates = [
             ("upper_level", sample.upper if measured_levels else None, "%"),
             ("lower_level", sample.lower if measured_levels else None, "%"),

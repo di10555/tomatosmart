@@ -144,7 +144,7 @@ class AquaponicsCameraTests(unittest.TestCase):
         self.assertIn("B", state["allowed_actions"])
         self.assertEqual(state["sample"]["cameraState"], "psram_error")
 
-    def test_empty_tank_accepts_only_manual_pump_commands_and_rechecks_mode(self):
+    def test_timed_circulation_accepts_cycle_commands_and_rechecks_mode(self):
         self.login()
         sample = dict(
             boot=92, protocol=2, upper=0.0, lower=0.0, temp0=None, temp1=None, tdsMv=None,
@@ -163,16 +163,16 @@ class AquaponicsCameraTests(unittest.TestCase):
             return self.client.post("/api/aquaponics/control", json={"action": action, "confirmed": True})
 
         report()
-        self.assertEqual(self.client.get("/api/aquaponics/status").json()["allowed_actions"], ["S", "L", "R", "O", "B"])
-        for action in ("L", "R", "O", "B"):
+        self.assertEqual(self.client.get("/api/aquaponics/status").json()["allowed_actions"], ["A", "S", "O", "B"])
+        for action in ("A", "O", "B"):
             self.assertEqual(request(action).status_code, 202)
             self.assertEqual(report(), action)
-        for action in ("A", "X"):
+        for action in ("L", "R", "X"):
             self.assertEqual(request(action).status_code, 409)
-        self.assertEqual(request("L").status_code, 202)
+        self.assertEqual(request("A").status_code, 202)
         self.assertEqual(report(mode=1), ".")
         report(ready=False)
-        self.assertEqual(request("L").status_code, 409)
+        self.assertEqual(request("A").status_code, 409)
         report()
         self.assertEqual(request("O").status_code, 202)
         self.assertEqual(request("S").status_code, 202)
