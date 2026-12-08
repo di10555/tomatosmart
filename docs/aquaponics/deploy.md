@@ -55,7 +55,7 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 
 ### 台架定时循环
 
-当前 `firmware/AquaRack/settings.h` 中的 `TIMED_CIRCULATION` 为 `true`。启动双泵循环后，提升 4 秒、停 1 秒、回流 4 秒、停 1 秒，往复运行。增氧可独立启动，开 4 秒、停 4 秒。上电先关闭三路，按「全部停泵」或主板与服务端失联时停止循环。水位显示由 YW01 原始 AO 换算的估算值。液位和流量不参与定时控制，串口继续输出 YW01 的原始 AO 和 DO。进行空载演示时，使用支持空转的水泵，并按小泵铭牌使用 3 V 电源。
+当前 `firmware/AquaRack/settings.h` 中的 `TIMED_CIRCULATION` 为 `true`。启动双泵循环后，提升 4 秒、停 1 秒、回流 4 秒、停 1 秒，往复运行。增氧可独立启动，开 4 秒、停 4 秒。上电先关闭三路，按「全部停泵」或主板与服务端失联时停止循环。水位显示由 YW01 原始 AO 换算的估算值。液位和流量不参与定时控制，串口继续输出 YW01 的原始 AO 和 DO。三只泵的额定供电均为 **5 V DC**，接线及启动电压验收见 [供电和改线说明](wiring.md)。进行空载演示时使用支持空转的水泵。
 
 更新网页的电脑在已有克隆目录执行 `git pull --ff-only` 和 `docker compose up -d --build api web`。使用液位闭环控制时，把 `TIMED_CIRCULATION` 设为 `false`，按 [实体联调说明](wiring.md) 验证液位保护和溢流，完成后开启正常负载开关并重新烧录。
 
