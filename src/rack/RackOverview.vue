@@ -2,17 +2,19 @@
 import { computed } from 'vue';
 import RackCircuit from './RackCircuit.vue';
 import RackCameraPreview from './RackCameraPreview.vue';
-import { reading, statusText, timedMode } from './rack-model';
+import { levelCaption, reading, statusText, timedMode } from './rack-model';
 
 const props = defineProps({ sample: Object, status: Object, camera: Object, cameraError: String, statusError: String });
-const levelNote = computed(() => props.sample?.mode === timedMode ? '估算液位' : props.sample?.valid ? '传感器液位' : '暂无有效液位');
 const metrics = computed(() => {
   const data = props.sample;
   const levels = data && (data.mode === timedMode || data.valid);
   return [
-    { title: '上层液位', value: levels ? data.upper : null, unit: '%', note: levelNote.value, icon: 'drop-line', tone: 'water' },
-    { title: '下层液位', value: levels ? data.lower : null, unit: '%', note: levelNote.value, icon: 'water-flash-line', tone: 'blue' },
-    { title: '鱼缸水温', value: data?.tempMapped ? data.temp1 : null, digits: 1, unit: '°C', note: data?.tempMapped ? '下层 DS18B20' : '等待已映射探头', icon: 'temp-hot-line', tone: 'amber' },
+    { title: '上层液位', value: levels ? data.upper : null, unit: '%', note: levelCaption(data, levels ? data.upper : null), icon: 'drop-line', tone: 'water' },
+    { title: '下层液位', value: levels ? data.lower : null, unit: '%', note: levelCaption(data, levels ? data.lower : null), icon: 'water-flash-line', tone: 'blue' },
+    { title: '水温', probes: [
+      { name: data?.tempMapped ? '上层' : '探头 1', value: data?.temp0 },
+      { name: data?.tempMapped ? '下层' : '探头 2', value: data?.temp1 },
+    ], note: data?.tempMapped ? 'DS18B20' : [data?.temp0, data?.temp1].some(Number.isFinite) ? '层位待绑定' : '暂无探头读数', icon: 'temp-hot-line', tone: 'amber' },
     { title: '水体 pH', value: data?.ph, digits: 2, unit: '', note: data?.phSource === 'simulated' ? '模拟值' : data?.phSource === 'measured' ? '实测值' : '暂无读数', icon: 'flask-line', tone: 'violet' },
   ];
 });
@@ -40,7 +42,11 @@ const outputs = computed(() => {
     <div class="rack-metrics" aria-label="当前环境读数">
       <article v-for="metric in metrics" :key="metric.title" class="surface metric">
         <span class="tile-icon" :class="metric.tone"><i :class="'ri-' + metric.icon" aria-hidden="true" /></span>
-        <div><h2>{{ metric.title }}</h2><div class="metric-value">{{ reading(metric.value, metric.digits) }}<small v-if="Number.isFinite(metric.value)">{{ metric.unit }}</small></div><span class="metric-note">{{ metric.note }}</span></div>
+        <div><h2>{{ metric.title }}</h2>
+          <dl v-if="metric.probes" class="metric-probes"><div v-for="probe in metric.probes" :key="probe.name"><dt>{{ probe.name }}</dt><dd>{{ reading(probe.value, 2) }}<small v-if="Number.isFinite(probe.value)"> °C</small></dd></div></dl>
+          <div v-else class="metric-value">{{ reading(metric.value, metric.digits) }}<small v-if="Number.isFinite(metric.value)">{{ metric.unit }}</small></div>
+          <span class="metric-note">{{ metric.note }}</span>
+        </div>
       </article>
     </div>
     <div class="rack-overview-grid">

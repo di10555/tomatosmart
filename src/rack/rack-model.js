@@ -44,6 +44,12 @@ export function reading(value, digits = 0) {
   return Number.isFinite(value) ? value.toFixed(digits) : '—';
 }
 
+export function levelCaption(sample, value) {
+  if (!Number.isFinite(value)) return '暂无有效液位';
+  if (sample.mode !== timedMode) return '传感器液位';
+  return value === 0 ? '估算液位 · 处于零点' : '估算液位';
+}
+
 export function statusText(on, online) {
   return online ? on ? '运行中' : '已停止' : '状态未知';
 }

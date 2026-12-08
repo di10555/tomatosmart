@@ -5,7 +5,7 @@ import { init, use } from 'echarts/core';
 import { LineChart } from 'echarts/charts';
 import { GridComponent, TooltipComponent } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
-import { dateTime, reading, timedMode } from './rack-model';
+import { dateTime, levelCaption, reading, timedMode } from './rack-model';
 
 use([LineChart, GridComponent, TooltipComponent, CanvasRenderer]);
 
@@ -23,7 +23,7 @@ const result = ref(null);
 const error = ref('');
 const chartEl = ref(null);
 let request, timer, chart, sizing;
-const levelSource = computed(() => props.sample?.mode === timedMode ? '估算液位' : props.sample?.valid ? '传感器液位' : '液位暂无有效读数');
+const hasUnmappedTemperatures = computed(() => !props.sample?.tempMapped && [props.sample?.temp0, props.sample?.temp1].some(Number.isFinite));
 const tanks = computed(() => [['上层种植箱', 'plant', 'upper', 'temp0'], ['下层鱼缸', 'fish', 'lower', 'temp1']].map(([name, icon, key, temp]) => ({
   name, icon, value: props.sample?.mode === timedMode || props.sample?.valid ? props.sample[key] : null,
   temp: props.sample?.tempMapped ? props.sample[temp] : null,
@@ -90,8 +90,8 @@ onBeforeUnmount(() => { request?.abort(); clearInterval(timer); sizing?.disconne
     <div class="three-columns">
       <section v-for="tank in tanks" :key="tank.name" class="surface panel-pad">
         <div class="tile-heading"><span class="tile-icon" :class="tank.icon === 'fish' ? 'blue' : 'water'"><i :class="`ri-${tank.icon}-line`" aria-hidden="true" /></span><h2>{{ tank.name }}</h2></div>
-        <dl class="reading-list"><div><dt>液位</dt><dd>{{ reading(tank.value) }}<small v-if="Number.isFinite(tank.value)">%</small></dd></div><div><dt>水温</dt><dd>{{ reading(tank.temp, 1) }}<small v-if="Number.isFinite(tank.temp)">°C</small></dd></div></dl>
-        <p class="metric-note">{{ levelSource }}<template v-if="tank.wet != null"> · 数字探头{{ tank.wet ? '检测到水' : '未检测到水' }}</template></p>
+        <dl class="reading-list"><div><dt>液位</dt><dd>{{ reading(tank.value) }}<small v-if="Number.isFinite(tank.value)">%</small></dd></div><div><dt>水温</dt><dd v-if="hasUnmappedTemperatures"><span class="tag amber">层位待绑定</span></dd><dd v-else>{{ reading(tank.temp, 2) }}<small v-if="Number.isFinite(tank.temp)">°C</small></dd></div></dl>
+        <p class="metric-note">{{ levelCaption(sample, tank.value) }}<template v-if="tank.wet != null"> · 数字探头{{ tank.wet ? '检测到水' : '未检测到水' }}</template></p>
       </section>
       <section class="surface panel-pad">
         <div class="tile-heading"><span class="tile-icon violet"><i class="ri-flask-line" aria-hidden="true" /></span><h2>水质信号</h2></div>
@@ -99,7 +99,10 @@ onBeforeUnmount(() => { request?.abort(); clearInterval(timer); sizing?.disconne
         <p class="metric-note">TDS 保留原始电压。标定后可换算浓度。</p>
       </section>
     </div>
-    <p v-if="sample && !sample.tempMapped && [sample.temp0, sample.temp1].some(Number.isFinite)" class="callout"><i class="ri-temp-hot-line" aria-hidden="true" /> DS18B20 尚未绑定上下层。探头 1 {{ reading(sample.temp0, 1) }} °C，探头 2 {{ reading(sample.temp1, 1) }} °C。</p>
+    <section v-if="hasUnmappedTemperatures" class="surface panel-pad" aria-labelledby="unmapped-probe-title">
+      <div class="surface-heading"><div><h2 id="unmapped-probe-title">水温探头</h2><p>主板已收到水温，探头的上下层位置待绑定。</p></div></div>
+      <dl class="reading-list"><div v-for="(temperature, index) in [sample.temp0, sample.temp1]" :key="index"><dt>探头 {{ index + 1 }}</dt><dd>{{ reading(temperature, 2) }}<small v-if="Number.isFinite(temperature)">°C</small></dd></div></dl>
+    </section>
     <section class="surface panel-pad trend-surface">
       <div class="surface-heading"><div><h2>环境趋势</h2><p>主板在线时每 30 秒归档一条数据。</p></div><a class="button" :href="`/api/aquaponics/history.csv?window=${period}`" download><i class="ri-download-2-line" aria-hidden="true" /> 导出 CSV</a></div>
       <div class="trend-tools">

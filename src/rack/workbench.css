@@ -104,6 +104,10 @@ figure, h1, h2, p, dl { margin: 0; }
 .metric h2 { font-size: 13px; font-weight: 660; color: #365548; }
 .metric-value { display: flex; align-items: baseline; gap: 4px; margin: 3px 0 2px; font-size: clamp(21px, 2.5vw, 32px); font-weight: 760; font-variant-numeric: tabular-nums; line-height: 1.15; letter-spacing: -.045em; white-space: nowrap; }
 .metric-value small, .reading-list dd small { color: var(--muted); font-size: .53em; font-weight: 600; letter-spacing: 0; }
+.metric-probes { display: grid; gap: 2px; margin: 3px 0 2px; }
+.metric-probes div { display: flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.metric-probes dt, .metric-probes small { color: var(--muted); font-size: 11px; }
+.metric-probes dd { margin: 0; font-size: 15px; font-weight: 740; font-variant-numeric: tabular-nums; }
 .metric-note { display: block; margin-top: 7px; font-size: 12px; line-height: 1.5; }
 .metric .metric-note { margin: 0; }
 .rack-overview-grid, .control-layout, .imaging-layout { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 16px; align-items: start; }
