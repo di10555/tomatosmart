@@ -36,7 +36,7 @@ const cameraStates = {
   waiting_camera: '主板正在查找支持 MJPEG 的 USB 摄像头',
   waiting_wifi: '主板正在等待 Wi-Fi',
   waiting_frame: '主板正在等待完整的 MJPEG 照片',
-  upload_error: '主板已抓拍，后端上传未成功，请查看主板串口的 HTTP 状态',
+  upload_error: '照片上传链路未就绪，请核对服务端地址与主板串口的 HTTP 状态',
 };
 const sample = computed(() => status.value?.online ? status.value.sample : null);
 const timedCirculation = computed(() => sample.value?.mode === TIMED_CIRCULATION_MODE);

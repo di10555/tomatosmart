@@ -1,4 +1,5 @@
 #include "aqua_camera.h"
+#include "lan.h"
 #include "settings.h"
 #include "src/espressif_uvc/usb/uvc_host.h"
 #include <Arduino.h>
@@ -28,6 +29,12 @@ std::atomic<unsigned> streamFrames{0};
 std::atomic<unsigned> frameOverflows{0};
 
 void setState(const char *next) { state.store(next); }
+
+const char *waitingForUplink(uint32_t now)
+{
+    if (WiFi.status() != WL_CONNECTED) return "waiting_wifi";
+    return lanHealthy(now) ? nullptr : "upload_error";
+}
 
 bool onFrame(const uvc_host_frame_t *frame, void *)
 {
@@ -141,6 +148,11 @@ void cameraTask(void *)
             vTaskDelay(pdMS_TO_TICKS(500));
             continue;
         }
+        if (const char *waiting = waitingForUplink(millis())) {
+            setState(waiting);
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
         uvc_host_stream_config_t config{};
         config.frame_cb = onFrame;
         config.event_cb = onStreamEvent;
@@ -159,44 +171,52 @@ void cameraTask(void *)
         esp_err_t err = uvc_host_stream_open(&config, pdMS_TO_TICKS(3000), &stream);
         if (err == ESP_OK) {
             missingStreams = 0;
-            err = uvc_host_stream_start(stream);
-            if (err == ESP_OK) {
-                auto actual = config.vs_format;
-                uvc_host_stream_format_get(stream, &actual);
-                Serial.printf("UVC MJPEG %ux%u @ %.2f FPS online\n", actual.h_res, actual.v_res, actual.fps);
-                unsigned missedFrames = 0;
-                uint32_t lastAttempt = millis() - CAPTURE_INTERVAL_MS;
-                uint32_t interval = CAPTURE_RETRY_MS;
-                setState("waiting_frame");
-                while (!streamLost.load()) {
-                    const uint32_t now = millis();
-                    if (WiFi.status() != WL_CONNECTED) {
-                        setState("waiting_wifi");
-                        interval = CAPTURE_RETRY_MS;
-                    } else if (now - lastAttempt >= interval) {
-                        lastAttempt = now;
-                        const size_t size = captureJpeg();
-                        if (size) {
-                            missedFrames = 0;
-                            const bool uploaded = uploadJpeg(url, size);
-                            setState(uploaded ? "uploaded" : "upload_error");
-                            interval = uploaded ? CAPTURE_INTERVAL_MS : CAPTURE_RETRY_MS;
-                        } else {
-                            setState("waiting_frame");
-                            interval = CAPTURE_RETRY_MS;
-                            unsigned stats[6];
-                            aqua_uvc_isoc_stats(stats);
-                            Serial.printf("UVC snapshot: no complete MJPEG frame (frames=%u, overflows=%u, isoc=%u, data=%u, usb_errors=%u, header_errors=%u)\n",
-                                          streamFrames.load(), frameOverflows.load(), stats[0], stats[1], stats[2], stats[3]);
-                            if (stats[3]) {
-                                Serial.printf("UVC rejected header: len=%u flags=%02x bytes=%u missing_eoh=%u\n",
-                                              (stats[5] >> 8) & 255, stats[5] & 255, stats[5] >> 16, stats[4]);
-                            }
-                            if (++missedFrames >= 2) break;
-                        }
+            bool reportedFormat = false;
+            unsigned missedFrames = 0;
+            uint32_t lastAttempt = millis() - CAPTURE_INTERVAL_MS;
+            uint32_t interval = CAPTURE_RETRY_MS;
+            setState("waiting_frame");
+            while (!streamLost.load()) {
+                const uint32_t now = millis();
+                if (const char *waiting = waitingForUplink(now)) {
+                    setState(waiting);
+                    interval = CAPTURE_RETRY_MS;
+                } else if (now - lastAttempt >= interval) {
+                    lastAttempt = now;
+                    err = uvc_host_stream_start(stream);
+                    if (err != ESP_OK) break;
+                    if (!reportedFormat) {
+                        auto actual = config.vs_format;
+                        uvc_host_stream_format_get(stream, &actual);
+                        Serial.printf("UVC MJPEG %ux%u @ %.2f FPS ready for snapshots\n",
+                                      actual.h_res, actual.v_res, actual.fps);
+                        reportedFormat = true;
                     }
-                    vTaskDelay(pdMS_TO_TICKS(100));
+                    const size_t size = captureJpeg();
+                    if (streamLost.load()) break;
+                    // Release the video bandwidth before using the C6 link to upload the JPEG.
+                    err = uvc_host_stream_stop(stream);
+                    if (err != ESP_OK) break;
+                    if (size) {
+                        missedFrames = 0;
+                        const bool uploaded = uploadJpeg(url, size);
+                        setState(uploaded ? "uploaded" : "upload_error");
+                        interval = uploaded ? CAPTURE_INTERVAL_MS : CAPTURE_RETRY_MS;
+                    } else {
+                        setState("waiting_frame");
+                        interval = CAPTURE_RETRY_MS;
+                        unsigned stats[6];
+                        aqua_uvc_isoc_stats(stats);
+                        Serial.printf("UVC snapshot: no complete MJPEG frame (frames=%u, overflows=%u, isoc=%u, data=%u, usb_errors=%u, header_errors=%u)\n",
+                                      streamFrames.load(), frameOverflows.load(), stats[0], stats[1], stats[2], stats[3]);
+                        if (stats[3]) {
+                            Serial.printf("UVC rejected header: len=%u flags=%02x bytes=%u missing_eoh=%u\n",
+                                          (stats[5] >> 8) & 255, stats[5] & 255, stats[5] >> 16, stats[4]);
+                        }
+                        if (++missedFrames >= 2) break;
+                    }
                 }
+                vTaskDelay(pdMS_TO_TICKS(100));
             }
             const esp_err_t closed = uvc_host_stream_close(stream);
             if (closed != ESP_OK) {
