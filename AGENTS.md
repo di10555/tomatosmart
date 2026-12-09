@@ -1,5 +1,7 @@
 # Prototype Instructions
 
+User decision for `aquaponics-p4c6`: P4 在首次未配网，或约 30 秒未收到服务端回执时，提供独立的本地配网页。手机或电脑可设置 Wi-Fi、部署电脑地址、端口和台架设备密钥。配置保存在 P4 本机，原遥测和抓拍继续共用同一服务端地址和密钥。
+
 User decision for `aquaponics-p4c6`: 这一分支的网页只面向鱼菜共养台架。总览呈现上层番茄种植、下层鱼缸与双层水路；环境、双泵循环、鱼缸增氧、四色补光、P4 影像识别与本地问答均从专用工作台进入。沿用现有 Vue、FastAPI、SQLite 与 P4 协议，旧番茄架控制和 MQTT 配置不进入这一分支的网页导航。
 
 User preference for `aquaponics-p4c6` judging presentation. Label the interface with fish and plant cultivation, water circulation and aeration. Mark uncalibrated level percentages as estimates. The default competition controls alternate the two water pumps and run aeration on its own timer.

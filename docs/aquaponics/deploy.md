@@ -47,11 +47,19 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 
 ## 4. 编译 P4 固件并接入 Wi-Fi
 
-1. 定位 `firmware/AquaRack`，将 `local_settings.sample.h` 复制为同目录的 `local_settings.h`。填目标 **2.4 GHz** Wi-Fi、密码、`DEVICE_KEY`（与 `.env` 相同）和 `DEVICE_URL`。URL 格式为 `http://电脑的局域网IPv4:5176/api/aquaponics/device`。
+1. 定位 `firmware/AquaRack`。Wi-Fi、电脑地址、端口和设备密钥可全部在台架自带的配网页输入。需要绑定本机探头或启用 TDS 时，将 `local_settings.sample.h` 复制为同目录的 `local_settings.h` 并填写对应硬件选项。已有固件编译用的 Wi-Fi 配置可作为初始值，新网页保存的参数优先生效。
 2. 安装 Arduino-ESP32 **3.3.5**，选择 ESP32P4 Dev Module 和早期芯片选项。在工具菜单将 **PSRAM 设为 Enabled**，摄像头的帧缓冲依赖它。摄像头占用 USB OTG 口。若电脑使用 ESP32 的 USB Serial/JTAG 口（Windows 硬件 ID `VID_303A&PID_1001`），将 USB Mode 设为 **Hardware CDC and JTAG**、USB CDC On Boot 设为 **Enabled**，才能在这个口看到程序日志。若接板上 CH343 下载口，则关闭 USB CDC On Boot，让日志走 UART0。
 3. 以 USB Serial/JTAG 为例，在默认空载配置下运行 `arduino-cli compile --fqbn esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc --output-dir build/aquarack firmware/AquaRack`。找到实际串口后，使用 Arduino IDE 上传，或执行 `arduino-cli upload -p COM实际号 --fqbn esp32:esp32:esp32p4:ChipVariant=prev3,PSRAM=enabled,USBMode=hwcdc,CDCOnBoot=cdc --input-dir build/aquarack firmware/AquaRack`。使用 CH343 时两条命令的 `CDCOnBoot` 改为 `default`。接线见 [改线教程](wiring.md)。
-4. 保持三路泵负载断开，打开 115200 串口监视器。烧录后网页应在收到样本时显示在线。若一直离线，依次核对设备 URL、密钥、C6 的 ESP-Hosted 从机固件与 SDIO 配置。C6 引脚方案适用接线文档所列板卡。
+4. 保持三路泵负载断开，按下文完成本地配网。收到样本后，部署电脑的网页显示台架在线。若台架屏幕始终不出现配网信息，可用 CH343 的 115200 串口确认 ESP-Hosted 初始化与热点启动是否成功。C6 引脚方案适用接线文档所列板卡。
 5. 在「设备控制」中分别验证双泵、增氧和补光。「近期网页指令」显示服务端排队与主板领取进度。领取后，用主板回报的实际输出与现场动作核对。
+
+### 用手机或电脑给台架配网
+
+1. 首次没有配置时，台架开机后自动开启 `AquaRack-xxxxxx` 配网热点。已有配置时，Wi-Fi 连不上，或台架连续约 30 秒收不到部署电脑的回执，也会开启热点。台架屏幕和 115200 串口会显示热点名、本次开机的随机热点密码与访问地址。
+2. 用手机或电脑连上该热点。如果手机提示「无互联网」，选择保持连接。浏览器手动打开 [台架本地配网页](http://192.168.4.1/)；这个地址只用于配网。
+3. 填入目标 **2.4 GHz** Wi-Fi 的名称和密码、部署电脑连接同一局域网的 IP 或主机名、端口（默认 `5176`），以及部署电脑 `.env` 里的 `HYDRO_AQUA_DEVICE_KEY`。只改电脑 IP 时，保留 Wi-Fi 名称，密码和设备密钥留空即可沿用。
+4. 点击「保存并重启台架」。配置存入主板闪存，重启和断电后继续使用。手机或电脑连回目标网络，再打开原控制网页。台架收到服务端回执后会关闭配网热点。
+5. 填错 Wi-Fi 或部署地址时，等约 30 秒，重新看台架屏幕上的热点密码，再进入配网页修正。如果移动到新场地，可以先断开旧 Wi-Fi 或让原服务下线，再用自动开启的热点修改。
 
 ### 台架定时循环
 
@@ -61,7 +69,7 @@ Linux 可用 `curl -fsS http://127.0.0.1:5176/api/health`。健康接口应返�
 
 ## 5. 验收摄像头、识别和 pH
 
-1. USB UVC 摄像头插入 P4 的 USB OTG 口。烧录配置中的 `DEVICE_URL` 决定抓拍上传地址，照片经同一 Wi-Fi 发到 `/api/aquaponics/camera`，设备密钥与遥测共用。主板收到服务端遥测回执后开始抓拍，每约 10 秒取一张新图。取到照片后先停止视频流，再上传 JPEG。串口应看到 `UVC snapshot: ... HTTP 200`。摄像头访问与水泵控制在不同任务运行。
+1. USB UVC 摄像头插入 P4 的 USB OTG 口。照片经台架配置的 Wi-Fi 发到部署电脑的 `/api/aquaponics/camera`，地址、端口和设备密钥与遥测共用。主板收到服务端遥测回执后开始抓拍，每约 10 秒取一张新图。取到照片后先停止视频流，再上传 JPEG。串口应看到 `UVC snapshot: ... HTTP 200`。摄像头访问与水泵控制在不同任务运行。
 2. 「总览」与「影像识别」自动更新最新抓拍。网页显示后端接收时间及主板的相机诊断。超过 30 秒未收到新照片时，旧图退出实时预览。P4 持续 15 秒未识别到 USB 设备，或整轮 MJPEG 格式均未找到视频流时，会重新探测 OTG 端口。串口若出现 `UVC needs PSRAM`，打开 PSRAM 后重烧。若出现 `UVC stream` 或 `no complete MJPEG frame`，核对 USB OTG 口、摄像头供电和 MJPEG 格式。若已有抓拍字节数但 HTTP 返回 403，核对主板与部署电脑的密钥。HTTP 404 核对现用网页服务是否同时部署了新版后端。
 3. 在「影像识别」中点击「识别这张照片」，也可上传本地番茄照片。P4 抓拍和此页上传的照片归属 `AQUA-P4C6`。确认识别结果、原图、标注图均可打开。可按成熟度或最低置信度查看结果。
 4. 当前 pH 固定为 6.80，网页标「模拟值」，串口屏标 `SIMULATED`。它只用于展示。赛后先把 `ENABLE_SIMULATED_PH` 设为 false，页面显示缺测；按新传感器的供电、输出和标定要求完成电路，再在 `aqua_ph.h` 的 `readPh()` 返回实测值及 `Measured` 来源。GPIO 与换算由新模块型号确定。

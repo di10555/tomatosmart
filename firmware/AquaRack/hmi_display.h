@@ -3,6 +3,8 @@
 
 void hmiBegin();
 void hmiUpdate();
+struct LanSetupInfo;
+void hmiShowSetup(const LanSetupInfo *info);
 struct HmiControls {
     bool permitted;
     bool online;

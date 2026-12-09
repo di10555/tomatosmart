@@ -1,4 +1,6 @@
 #include "hmi_display.h"
+#include "lan.h"
+#include "network_config.h"
 #include <stdarg.h>
 #include <string.h>
 
@@ -138,6 +140,7 @@ constexpr Rect resetButton{74, 93, 172, 42};
 View desired, sent;
 HmiControls gates{};
 Screen screen = Screen::Overview;
+const LanSetupInfo *setupScreen;
 bool initializePage = true;
 bool controlsDrawn;
 bool guardDrawn;
@@ -238,6 +241,16 @@ void basePart(Batch &out, int part)
             out.add("sendxy=1");
         }
         out.add("cls %d", background);
+        if (setupScreen) {
+            out.text(12, 13, 296, 30, mint, "\xCC\xA8\xBC\xDC\xC5\xE4\xCD\xF8", 1);
+            out.line(12, 49, 307, 49, border);
+            out.text(18, 57, 280, 20, muted, "Wi-Fi");
+            out.text(18, 79, 280, 24, white, setupScreen->ssid);
+            out.text(18, 110, 280, 20, muted, "\xC3\xDC\xC2\xEB");
+            out.text(18, 132, 280, 24, white, setupScreen->password);
+            out.text(18, 179, 280, 28, mint, SETUP_URL);
+            break;
+        }
         out.text(10, 3, 115, 23, white, title);
         out.line(8, 29, 311, 29, border);
         if (screen == Screen::Overview) out.line(8, 160, 311, 160, border);
@@ -477,11 +490,19 @@ void hmiBegin()
     started = millis();
 }
 
+void hmiShowSetup(const LanSetupInfo *info)
+{
+    if (setupScreen == info) return;
+    setupScreen = info;
+    screen = Screen::Overview;
+    redraw(true);
+}
+
 void hmiUpdate()
 {
     const auto now = millis();
     if (now - started < screenBootMs) return;
-    const int neededParts = screen == Screen::Overview ? baseParts : 1;
+    const int neededParts = !setupScreen && screen == Screen::Overview ? baseParts : 1;
     if (nextBase == neededParts && pending == '.' && now - layoutAt >= resyncMs) {
         redraw(true);
     }
@@ -491,6 +512,7 @@ void hmiUpdate()
         if (layer.send() && ++nextBase == neededParts) layoutAt = now;
         return;
     }
+    if (setupScreen) return;
     if (screen != Screen::Overview) {
         if (!guardDrawn) {
             Batch layer;
@@ -534,7 +556,7 @@ char hmiReadAction(uint32_t now, HmiControls controls)
     for (int i = 0; i < 72 && Serial1.available() > 0; ++i) {
         int x, y;
         bool down;
-        if (!touch.read(Serial1.read(), now, x, y, down)) continue;
+        if (!touch.read(Serial1.read(), now, x, y, down) || setupScreen) continue;
         const char target = targetAt(x, y, now);
         if (down) {
             pressed = target;

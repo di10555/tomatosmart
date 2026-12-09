@@ -88,7 +88,7 @@ bool uploadJpeg(const String &url, size_t size)
         return false;
     }
     http.addHeader("Content-Type", "image/jpeg");
-    http.addHeader("X-Device-Key", DEVICE_KEY);
+    http.addHeader("X-Device-Key", lanDeviceKey());
     const int result = http.POST(jpeg, size);
     Serial.printf("UVC snapshot: %u bytes, HTTP %d\n", (unsigned)size, result);
     http.end();
@@ -115,9 +115,7 @@ size_t captureJpeg()
 
 void cameraTask(void *)
 {
-    String url(DEVICE_URL);
-    url.remove(url.length() - strlen("/device"));
-    url += "/camera";
+    const String url(lanCameraUrl());
 
     const uvc_host_driver_config_t driver = {4096, 5, 0, true, onUsbCameraEvent, nullptr};
     const esp_err_t installed = uvc_host_install(&driver);
@@ -298,9 +296,9 @@ void usbTask(void *)
 void cameraBegin()
 {
     if (!ENABLE_USB_CAMERA) return;
-    if (!WIFI_SSID[0] || !DEVICE_KEY[0] || !String(DEVICE_URL).endsWith("/api/aquaponics/device")) {
+    if (!lanCameraUrl()[0]) {
         setState("config_error");
-        Serial.println("UVC needs Wi-Fi, DEVICE_KEY and DEVICE_URL ending in /api/aquaponics/device");
+        Serial.println("UVC is waiting for the rack network configuration");
         return;
     }
     if (!psramFound()) {

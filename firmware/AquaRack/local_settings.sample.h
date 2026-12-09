@@ -1,5 +1,6 @@
 #pragma once
 
+// Optional legacy defaults. The setup webpage can configure all four fields.
 constexpr char WIFI_SSID[] = "";
 constexpr char WIFI_PASSWORD[] = "";
 constexpr char DEVICE_URL[] = "http://COMPUTER_LAN_IP:5176/api/aquaponics/device";

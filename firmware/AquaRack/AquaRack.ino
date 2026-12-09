@@ -401,6 +401,7 @@ void loop()
     const bool reportedUpperWet = !TIMED_CIRCULATION && levels.upper_above_min;
     const bool online = lanHealthy(now);
     const char webAction = lanCommand();
+    hmiShowSetup(lanSetupInfo());
     const char touchAction = hmiReadAction(now, HmiControls{
         permitted, online, measuredLevels, reportedLowerWet,
         reportedUpperWet, TIMED_CIRCULATION ? airMode == AirMode::On : airOutput,
